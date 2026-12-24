@@ -1,0 +1,731 @@
+'use client';
+
+import { useEffect, useRef, useState } from 'react';
+import Link from 'next/link';
+import { usePathname, useRouter } from 'next/navigation';
+import type { AuthUser, UserRole } from '@superoffice/shared';
+import {
+  LayoutDashboard,
+  FolderOpen,
+  Mail,
+  Palette,
+  CalendarDays,
+  PlugZap,
+  Settings,
+  LogOut,
+  ChevronRight,
+  SlidersHorizontal,
+  Users,
+  CheckSquare,
+  MessageSquare,
+  Video,
+  Camera,
+  ServerCog,
+  Fingerprint,
+  Trash2,
+  X,
+  Bell,
+  CheckCheck,
+  BookOpen,
+  Clock,
+  Search,
+} from 'lucide-react';
+import { apiFetch } from '@/lib/api';
+import { resizeAvatarToDataUrl } from '@/lib/avatar';
+import { registerBiometricPasskey } from '@/lib/webauthn';
+
+interface NavItem {
+  href: string;
+  label: string;
+  icon: typeof LayoutDashboard;
+  soon?: boolean;
+}
+
+interface NavGroup {
+  title: string;
+  items: NavItem[];
+}
+
+const NAV_GROUPS: NavGroup[] = [
+  {
+    title: 'Kancelář',
+    items: [
+      { href: '/', label: 'Přehled', icon: LayoutDashboard },
+      { href: '/files', label: 'Soubory a Office', icon: FolderOpen },
+      { href: '/notes', label: 'Poznámky a Wiki', icon: BookOpen },
+      { href: '/design', label: 'Grafický editor', icon: Palette },
+      { href: '/mail', label: 'E-mail', icon: Mail },
+      { href: '/chat', label: 'Týmový chat', icon: MessageSquare },
+      { href: '/meet', label: 'Videomeeting', icon: Video },
+      { href: '/contacts', label: 'Kontakty (CRM)', icon: Users },
+    ],
+  },
+  {
+    title: 'Plánování',
+    items: [
+      { href: '/calendar', label: 'Kalendář', icon: CalendarDays },
+      { href: '/tasks', label: 'Úkoly a Kanban', icon: CheckSquare },
+      { href: '/timesheet', label: 'Docházka a výkazy', icon: Clock },
+    ],
+  },
+  {
+    title: 'Správa',
+    items: [
+      { href: '/settings', label: 'Nastavení systému', icon: Settings },
+      { href: '/install', label: 'Instalátor a stav', icon: ServerCog },
+    ],
+  },
+];
+
+const ROLE_LABELS: Record<UserRole, string> = {
+  admin: 'Admin',
+  dispatcher: 'Dispečink',
+  technician: 'Technik',
+  accountant: 'Účetní',
+  external: 'Externí',
+};
+
+function getInitials(name: string): string {
+  return name
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((part) => part[0]?.toUpperCase() ?? '')
+    .join('') || 'U';
+}
+
+export function AppShell({ children, fullWidth = false }: { children: React.ReactNode; fullWidth?: boolean }) {
+  const pathname = usePathname();
+  const router = useRouter();
+  const [user, setUser] = useState<AuthUser | null>(null);
+  const [checking, setChecking] = useState(true);
+  const [integrations, setIntegrations] = useState({ revizorEnabled: false, workproEnabled: false });
+  const avatarInputRef = useRef<HTMLInputElement>(null);
+  const passkeyDialogRef = useRef<HTMLDialogElement>(null);
+  const [passkeys, setPasskeys] = useState<Array<{ id: string; deviceName: string; createdAt: string; lastUsedAt: string | null }>>([]);
+  const [passkeyName, setPasskeyName] = useState('');
+  const [passkeyMsg, setPasskeyMsg] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const [passkeyBusy, setPasskeyBusy] = useState(false);
+
+  const notifDialogRef = useRef<HTMLDialogElement>(null);
+  const [notifications, setNotifications] = useState<
+    Array<{
+      id: string;
+      actorName: string | null;
+      title: string;
+      body: string | null;
+      href: string | null;
+      kind: string;
+      isRead: boolean;
+      createdAt: string;
+    }>
+  >([]);
+  const [unreadCount, setUnreadCount] = useState(0);
+
+  const searchDialogRef = useRef<HTMLDialogElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchResults, setSearchResults] = useState<
+    Array<{ id: string; type: string; title: string; subtitle: string; href: string }>
+  >([]);
+
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        searchDialogRef.current?.showModal();
+        setTimeout(() => searchInputRef.current?.focus(), 0);
+      }
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  useEffect(() => {
+    const q = searchQuery.trim();
+    if (q.length < 2) {
+      setSearchResults([]);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      apiFetch<{ results: Array<{ id: string; type: string; title: string; subtitle: string; href: string }> }>(
+        `/search?q=${encodeURIComponent(q)}`
+      )
+        .then((r) => setSearchResults(r.results))
+        .catch(() => setSearchResults([]));
+    }, 200);
+    return () => window.clearTimeout(timer);
+  }, [searchQuery]);
+
+  async function loadNotifications() {
+    try {
+      const res = await apiFetch<{
+        unreadCount: number;
+        notifications: Array<{
+          id: string;
+          actorName: string | null;
+          title: string;
+          body: string | null;
+          href: string | null;
+          kind: string;
+          isRead: boolean;
+          createdAt: string;
+        }>;
+      }>('/notifications');
+      setNotifications(res.notifications);
+      setUnreadCount(res.unreadCount);
+    } catch {
+      // ignore
+    }
+  }
+
+  useEffect(() => {
+    if (!user) return;
+    loadNotifications().catch(() => undefined);
+    const id = window.setInterval(() => {
+      loadNotifications().catch(() => undefined);
+    }, 15000);
+    return () => window.clearInterval(id);
+  }, [user]);
+
+  async function openNotifications() {
+    notifDialogRef.current?.showModal();
+    await loadNotifications();
+  }
+
+  async function markNotificationRead(id: string) {
+    await apiFetch(`/notifications/${id}/read`, { method: 'POST' }).catch(() => undefined);
+    setNotifications((prev) => prev.map((n) => (n.id === id ? { ...n, isRead: true } : n)));
+    setUnreadCount((c) => Math.max(0, c - 1));
+  }
+
+  async function markAllNotificationsRead() {
+    await apiFetch('/notifications/read-all', { method: 'POST' }).catch(() => undefined);
+    setNotifications((prev) => prev.map((n) => ({ ...n, isRead: true })));
+    setUnreadCount(0);
+  }
+
+  async function openPasskeyDialog() {
+    setPasskeyMsg(null);
+    passkeyDialogRef.current?.showModal();
+    try {
+      const res = await apiFetch<{ passkeys: Array<{ id: string; deviceName: string; createdAt: string; lastUsedAt: string | null }> }>('/auth/passkeys');
+      setPasskeys(res.passkeys);
+    } catch {
+      setPasskeys([]);
+    }
+  }
+
+  async function handleRegisterPasskey() {
+    setPasskeyBusy(true);
+    setPasskeyMsg(null);
+    try {
+      const res = await registerBiometricPasskey(passkeyName || 'Můj počítač / telefon');
+      setPasskeys((prev) => [res.passkey, ...prev]);
+      setPasskeyName('');
+      setPasskeyMsg({ kind: 'ok', text: 'Biometrické přihlášení bylo úspěšně aktivováno.' });
+    } catch (err) {
+      setPasskeyMsg({ kind: 'err', text: err instanceof Error ? err.message : 'Registrace selhala.' });
+    } finally {
+      setPasskeyBusy(false);
+    }
+  }
+
+  async function handleDeletePasskey(id: string) {
+    await apiFetch(`/auth/passkeys/${id}`, { method: 'DELETE' }).catch(() => undefined);
+    setPasskeys((prev) => prev.filter((p) => p.id !== id));
+  }
+
+  async function handleAvatarChange(file: File | undefined) {
+    if (!file || !user) return;
+    try {
+      const dataUrl = await resizeAvatarToDataUrl(file);
+      await apiFetch('/auth/me/avatar', {
+        method: 'PATCH',
+        body: JSON.stringify({ avatarUrl: dataUrl }),
+      });
+      setUser({ ...user, avatarUrl: dataUrl });
+    } catch {
+      // ignore avatar upload errors silently in sidebar
+    } finally {
+      if (avatarInputRef.current) avatarInputRef.current.value = '';
+    }
+  }
+
+  useEffect(() => {
+    let active = true;
+    apiFetch<{ user: AuthUser }>('/auth/me')
+      .then((res) => {
+        if (active) {
+          setUser(res.user);
+          setChecking(false);
+          apiFetch<{ revizorEnabled: boolean; workproEnabled: boolean }>('/settings/integrations')
+            .then((cfg) => {
+              if (active) setIntegrations(cfg);
+            })
+            .catch(() => undefined);
+        }
+      })
+      .catch(() => {
+        if (active) {
+          router.replace('/login');
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [router]);
+
+  const navGroups = NAV_GROUPS.map((group) => {
+    if (group.title === 'Plánování' && (integrations.revizorEnabled || integrations.workproEnabled)) {
+      return {
+        ...group,
+        items: [
+          ...group.items,
+          { href: '/integrations', label: 'Externí integrace', icon: PlugZap, soon: true },
+        ],
+      };
+    }
+    return group;
+  });
+
+  async function handleLogout() {
+    await apiFetch('/auth/logout', { method: 'POST' }).catch(() => undefined);
+    router.replace('/login');
+  }
+
+  if (checking) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950 text-sm text-slate-500">
+        Načítám portál SuperOffice…
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen flex flex-col md:flex-row bg-slate-50 dark:bg-slate-950">
+      {/* Desktop Sidebar */}
+      <aside className="hidden md:flex md:w-[260px] md:shrink-0 md:flex-col sticky top-0 h-screen bg-slate-900 text-slate-200 border-r border-slate-800/80 select-none">
+        {/* Brand Header */}
+        <div className="px-4 pt-5 pb-4 flex items-center justify-between gap-2">
+          <Link
+            href="/"
+            className="flex items-center gap-3 rounded-xl px-2 py-1.5 hover:bg-slate-800/60 transition-colors min-w-0 flex-1"
+          >
+            <img
+              src="/brand/superoffice-icon.svg"
+              alt="SuperOffice"
+              className="h-9 w-9 shrink-0 rounded-xl shadow-lg shadow-blue-950/50"
+            />
+            <div className="min-w-0">
+              <div className="font-semibold text-[15px] text-white leading-tight tracking-tight truncate">
+                SuperOffice
+              </div>
+              <div className="text-[11px] text-slate-400 leading-tight mt-0.5 truncate">
+                Firemní PWA portál
+              </div>
+            </div>
+          </Link>
+          <button
+            type="button"
+            onClick={openNotifications}
+            title="Notifikace"
+            aria-label={`Notifikace (${unreadCount} nepřečtených)`}
+            className="relative p-2 rounded-xl text-slate-300 hover:text-white hover:bg-slate-800/80 transition-colors cursor-pointer shrink-0"
+          >
+            <Bell className="h-4 w-4" aria-hidden="true" />
+            {unreadCount > 0 && (
+              <span className="absolute top-1 right-1 min-w-[16px] h-4 px-1 rounded-full bg-red-500 text-white text-[10px] font-bold flex items-center justify-center leading-none">
+                {unreadCount > 99 ? '99+' : unreadCount}
+              </span>
+            )}
+          </button>
+        </div>
+
+        {/* Global Search Trigger */}
+        <div className="px-3 pb-2">
+          <button
+            type="button"
+            onClick={() => {
+              searchDialogRef.current?.showModal();
+              setTimeout(() => searchInputRef.current?.focus(), 0);
+            }}
+            className="w-full flex items-center justify-between gap-2 rounded-lg bg-slate-800/70 hover:bg-slate-800 px-3 py-1.5 text-xs text-slate-400 hover:text-slate-200 transition-colors cursor-pointer"
+          >
+            <span className="flex items-center gap-2">
+              <Search className="h-3.5 w-3.5" aria-hidden="true" />
+              Hledat všude…
+            </span>
+            <kbd className="rounded bg-slate-900 px-1.5 py-0.5 text-[10px] font-mono text-slate-400">⌘K</kbd>
+          </button>
+        </div>
+
+        {/* Navigation Groups */}
+        <nav aria-label="Hlavní navigace" className="flex-1 overflow-y-auto px-3 py-2 space-y-5">
+          {navGroups.map((group) => (
+            <div key={group.title}>
+              <div className="px-3 mb-1.5 text-[10px] font-semibold uppercase tracking-widest text-slate-500">
+                {group.title}
+              </div>
+              <ul className="space-y-0.5">
+                {group.items.map((item) => {
+                  const Icon = item.icon;
+                  const active =
+                    pathname === item.href || (item.href !== '/' && pathname.startsWith(item.href));
+                  return (
+                    <li key={item.href}>
+                      <Link
+                        href={item.href}
+                        aria-current={active ? 'page' : undefined}
+                        className={`group relative flex items-center justify-between gap-2 rounded-lg px-3 py-2 text-[13.5px] font-medium transition-all ${
+                          active
+                            ? 'bg-blue-600/20 text-white ring-1 ring-inset ring-blue-500/30'
+                            : 'text-slate-300 hover:bg-slate-800/70 hover:text-white'
+                        }`}
+                      >
+                        {active && (
+                          <span
+                            aria-hidden="true"
+                            className="absolute left-0 top-2 bottom-2 w-0.5 rounded-full bg-blue-400"
+                          />
+                        )}
+                        <span className="flex items-center gap-2.5 min-w-0">
+                          <Icon
+                            className={`h-4 w-4 shrink-0 transition-colors ${
+                              active ? 'text-blue-400' : 'text-slate-400 group-hover:text-slate-200'
+                            }`}
+                            aria-hidden="true"
+                          />
+                          <span className="truncate">{item.label}</span>
+                        </span>
+                        {item.soon ? (
+                          <span className="shrink-0 rounded-full bg-slate-800 px-2 py-0.5 text-[10px] font-medium text-slate-400">
+                            brzy
+                          </span>
+                        ) : active ? (
+                          <ChevronRight className="h-3.5 w-3.5 text-blue-400 shrink-0" aria-hidden="true" />
+                        ) : null}
+                      </Link>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          ))}
+        </nav>
+
+        {/* User Footer Card */}
+        <div className="p-3 mt-auto border-t border-slate-800/80">
+          {user && (
+            <div className="rounded-xl bg-slate-800/60 p-3">
+              <div className="flex items-center gap-2.5">
+                <input
+                  ref={avatarInputRef}
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  onChange={(e) => handleAvatarChange(e.target.files?.[0])}
+                />
+                <button
+                  type="button"
+                  onClick={() => avatarInputRef.current?.click()}
+                  title="Klikni pro změnu avatara"
+                  className="group relative h-9 w-9 shrink-0 rounded-full bg-gradient-to-br from-slate-600 to-slate-700 text-white text-xs font-semibold flex items-center justify-center ring-1 ring-white/10 overflow-hidden cursor-pointer"
+                >
+                  {user.avatarUrl ? (
+                    <img src={user.avatarUrl} alt={user.fullName} className="h-full w-full object-cover" />
+                  ) : (
+                    getInitials(user.fullName)
+                  )}
+                  <span className="absolute inset-0 flex items-center justify-center bg-slate-950/60 opacity-0 group-hover:opacity-100 transition-opacity">
+                    <Camera className="h-3.5 w-3.5 text-white" aria-hidden="true" />
+                  </span>
+                </button>
+                <div className="min-w-0 flex-1">
+                  <p className="text-xs font-semibold text-white truncate">{user.fullName}</p>
+                  <p className="text-[11px] text-slate-400 truncate">{user.email}</p>
+                </div>
+              </div>
+
+              <div className="mt-2.5 pt-2.5 border-t border-slate-700/60 flex items-center justify-between gap-2">
+                <span className="inline-flex items-center rounded-md bg-blue-500/15 px-2 py-0.5 text-[10px] font-medium text-blue-300 ring-1 ring-inset ring-blue-500/20">
+                  {ROLE_LABELS[user.role] ?? user.role}
+                </span>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={openPasskeyDialog}
+                    title="Biometrické přihlašování (Touch ID / Face ID)"
+                    className="p-1.5 rounded-lg text-slate-400 hover:text-blue-400 hover:bg-slate-700/70 transition-colors cursor-pointer"
+                  >
+                    <Fingerprint className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                  <Link
+                    href="/settings"
+                    title="Nastavení systému"
+                    className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-700/70 transition-colors"
+                  >
+                    <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+                  </Link>
+                  <button
+                    type="button"
+                    onClick={handleLogout}
+                    title="Odhlásit se"
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium text-slate-300 hover:text-white hover:bg-red-500/20 transition-colors cursor-pointer"
+                  >
+                    <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+                    Odhlásit
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      </aside>
+
+      {/* Main Content */}
+      <main className="flex-1 min-w-0 pb-20 md:pb-0">
+        <div className={fullWidth ? 'w-full px-4 sm:px-6 py-4' : 'max-w-6xl mx-auto p-4 sm:p-6 lg:p-8'}>
+          {children}
+        </div>
+      </main>
+
+      {/* Mobile Bottom Navigation */}
+      <nav
+        aria-label="Mobilní navigace"
+        className="md:hidden fixed bottom-0 inset-x-0 z-30 border-t border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur flex justify-around py-1.5"
+      >
+        {[
+          { href: '/', label: 'Přehled', icon: LayoutDashboard },
+          { href: '/files', label: 'Soubory', icon: FolderOpen },
+          { href: '/mail', label: 'E-mail', icon: Mail },
+          { href: '/settings', label: 'Nastavení', icon: Settings },
+        ].map((item) => {
+          const Icon = item.icon;
+          const active = pathname === item.href || (item.href !== '/' && pathname.startsWith(item.href));
+          return (
+            <Link
+              key={item.href}
+              href={item.href}
+              aria-current={active ? 'page' : undefined}
+              className={`flex flex-col items-center gap-0.5 px-3 py-1 rounded-lg text-[11px] font-medium ${
+                active ? 'text-blue-600 dark:text-blue-400' : 'text-slate-500 dark:text-slate-400'
+              }`}
+            >
+              <Icon className="h-5 w-5" aria-hidden="true" />
+              <span>{item.label}</span>
+            </Link>
+          );
+        })}
+      </nav>
+      {/* Global Search Command Palette (Cmd/Ctrl+K) */}
+      <dialog
+        ref={searchDialogRef}
+        className="m-auto w-full max-w-xl rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-0 text-slate-900 dark:text-slate-100 shadow-2xl overflow-hidden"
+      >
+        <div className="flex items-center gap-2.5 px-4 py-3 border-b border-slate-200 dark:border-slate-800">
+          <Search className="h-4 w-4 text-slate-400 shrink-0" aria-hidden="true" />
+          <input
+            ref={searchInputRef}
+            type="search"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Hledat soubory, firmy, IČO, úkoly, poznámky nebo události…"
+            className="flex-1 bg-transparent text-sm focus:outline-none"
+          />
+          <button type="button" onClick={() => searchDialogRef.current?.close()} className="cursor-pointer p-1 text-slate-400 hover:text-slate-700">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+        <div className="max-h-[55vh] overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+          {searchQuery.trim().length < 2 ? (
+            <p className="p-6 text-center text-xs text-slate-400">
+              Napiš alespoň 2 znaky pro vyhledávání napříč celým portálem SuperOffice.
+            </p>
+          ) : searchResults.length === 0 ? (
+            <p className="p-6 text-center text-xs text-slate-400">
+              Žádné výsledky pro „{searchQuery}“.
+            </p>
+          ) : (
+            searchResults.map((item) => (
+              <Link
+                key={item.id}
+                href={item.href}
+                onClick={() => {
+                  searchDialogRef.current?.close();
+                  setSearchQuery('');
+                }}
+                className="flex items-center justify-between gap-3 px-4 py-2.5 hover:bg-blue-50/60 dark:hover:bg-blue-950/30 transition-colors"
+              >
+                <div className="min-w-0">
+                  <p className="text-sm font-medium truncate">{item.title}</p>
+                  <p className="text-[11px] text-slate-500 truncate">{item.subtitle}</p>
+                </div>
+                <span className="shrink-0 rounded-full bg-slate-100 dark:bg-slate-800 px-2 py-0.5 text-[10px] font-medium uppercase text-slate-500">
+                  {item.type}
+                </span>
+              </Link>
+            ))
+          )}
+        </div>
+      </dialog>
+
+      {/* Notifications Center Dialog */}
+      <dialog
+        ref={notifDialogRef}
+        className="m-auto w-full max-w-lg rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-0 text-slate-900 dark:text-slate-100 shadow-2xl overflow-hidden"
+      >
+        <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-200 dark:border-slate-800">
+          <h2 className="text-base font-semibold flex items-center gap-2">
+            <Bell className="h-4 w-4 text-blue-600" aria-hidden="true" />
+            Notifikace
+            {unreadCount > 0 && (
+              <span className="rounded-full bg-red-100 dark:bg-red-950 text-red-700 dark:text-red-300 px-2 py-0.5 text-[11px] font-semibold">
+                {unreadCount} nových
+              </span>
+            )}
+          </h2>
+          <div className="flex items-center gap-2">
+            {unreadCount > 0 && (
+              <button
+                type="button"
+                onClick={markAllNotificationsRead}
+                className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-600 hover:underline cursor-pointer"
+              >
+                <CheckCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                Vše přečteno
+              </button>
+            )}
+            <button type="button" onClick={() => notifDialogRef.current?.close()} className="cursor-pointer p-1">
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+        <div className="max-h-[60vh] overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+          {notifications.length === 0 ? (
+            <p className="p-8 text-center text-xs text-slate-500">
+              Zatím žádné notifikace. Jakmile ti někdo přiřadí úkol, upraví ho, nasdílí soubor nebo tě pozve na hovor, zobrazí se tady.
+            </p>
+          ) : (
+            notifications.map((n) => (
+              <div
+                key={n.id}
+                className={`px-5 py-3 flex items-start justify-between gap-3 ${
+                  n.isRead ? '' : 'bg-blue-50/50 dark:bg-blue-950/20'
+                }`}
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2">
+                    {!n.isRead && <span className="h-2 w-2 rounded-full bg-blue-600 shrink-0" />}
+                    {n.href ? (
+                      <Link
+                        href={n.href}
+                        onClick={() => {
+                          if (!n.isRead) markNotificationRead(n.id);
+                          notifDialogRef.current?.close();
+                        }}
+                        className="text-xs font-semibold hover:text-blue-600 hover:underline"
+                      >
+                        {n.title}
+                      </Link>
+                    ) : (
+                      <span className="text-xs font-semibold">{n.title}</span>
+                    )}
+                  </div>
+                  {n.body && <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5 line-clamp-2">{n.body}</p>}
+                  <p className="text-[10px] text-slate-400 mt-1">
+                    {n.actorName ? `${n.actorName} • ` : ''}
+                    {new Date(n.createdAt).toLocaleString('cs-CZ')}
+                  </p>
+                </div>
+                {!n.isRead && (
+                  <button
+                    type="button"
+                    onClick={() => markNotificationRead(n.id)}
+                    className="shrink-0 text-[10px] font-medium text-blue-600 hover:underline cursor-pointer"
+                  >
+                    Přečteno
+                  </button>
+                )}
+              </div>
+            ))
+          )}
+        </div>
+      </dialog>
+
+      {/* Biometric Passkey Dialog */}
+      <dialog
+        ref={passkeyDialogRef}
+        className="m-auto w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-6 text-slate-900 dark:text-slate-100 shadow-2xl"
+      >
+        <div className="flex items-center justify-between mb-3">
+          <h2 className="text-base font-semibold flex items-center gap-2">
+            <Fingerprint className="h-5 w-5 text-blue-600" aria-hidden="true" />
+            Biometrické přihlašování
+          </h2>
+          <button type="button" onClick={() => passkeyDialogRef.current?.close()} className="cursor-pointer">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+        <p className="text-xs text-slate-500 mb-4">
+          Registruj Touch ID, Face ID nebo Windows Hello (WebAuthn Passkey) pro rychlé přihlášení bez hesla.
+        </p>
+
+        <div className="flex gap-2 mb-3">
+          <input
+            type="text"
+            value={passkeyName}
+            onChange={(e) => setPasskeyName(e.target.value)}
+            placeholder="Název zařízení (např. MacBook Touch ID)"
+            className="flex-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs"
+          />
+          <button
+            type="button"
+            disabled={passkeyBusy}
+            onClick={handleRegisterPasskey}
+            className="rounded-lg bg-blue-600 hover:bg-blue-700 text-white px-3 py-2 text-xs font-medium cursor-pointer disabled:opacity-60 shrink-0"
+          >
+            {passkeyBusy ? 'Aktivuji…' : 'Aktivovat'}
+          </button>
+        </div>
+
+        {passkeyMsg && (
+          <p className={`text-xs mb-3 ${passkeyMsg.kind === 'ok' ? 'text-emerald-600' : 'text-red-500'}`}>
+            {passkeyMsg.text}
+          </p>
+        )}
+
+        <div className="space-y-2 max-h-56 overflow-y-auto">
+          {passkeys.length === 0 ? (
+            <p className="text-xs text-slate-400 text-center py-4 border border-dashed border-slate-200 dark:border-slate-800 rounded-xl">
+              Zatím nemáš registrované žádné biometrické zařízení.
+            </p>
+          ) : (
+            passkeys.map((pk) => (
+              <div
+                key={pk.id}
+                className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 dark:border-slate-800 px-3 py-2 text-xs"
+              >
+                <div className="min-w-0">
+                  <p className="font-semibold truncate">{pk.deviceName}</p>
+                  <p className="text-[10px] text-slate-500">
+                    Přidáno: {new Date(pk.createdAt).toLocaleDateString('cs-CZ')}
+                    {pk.lastUsedAt ? ` • Naposledy: ${new Date(pk.lastUsedAt).toLocaleString('cs-CZ')}` : ''}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleDeletePasskey(pk.id)}
+                  className="p-1.5 rounded-lg text-red-500 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
+                  title="Odebrat zařízení"
+                >
+                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              </div>
+            ))
+          )}
+        </div>
+      </dialog>
+    </div>
+  );
+}

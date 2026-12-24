@@ -1,0 +1,14 @@
+{
+  "name": "superoffice",
+  "private": true,
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "build": "npm run build --workspace=@superoffice/shared && npm run build --workspace=@superoffice/api && npm run build --workspace=@superoffice/web",
+    "dev:api": "npm run dev --workspace=@superoffice/api",
+    "dev:worker": "npm run dev:worker --workspace=@superoffice/api",
+    "dev:web": "npm run dev --workspace=@superoffice/web"
+  }
+}

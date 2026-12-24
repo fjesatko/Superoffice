@@ -1,0 +1,834 @@
+'use client';
+
+import { FormEvent, useCallback, useEffect, useRef, useState } from 'react';
+import Link from 'next/link';
+import type { FileItem, FolderItem, MailAccountItem, ShareLinkItem } from '@superoffice/shared';
+import { AppShell } from '@/components/AppShell';
+import { API_URL, apiFetch, formatBytes } from '@/lib/api';
+import {
+  Folder,
+  FolderPlus,
+  FilePlus2,
+  Upload,
+  FileText,
+  Download,
+  Share2,
+  Trash2,
+  ExternalLink,
+  Search,
+  X,
+  Users,
+  Send,
+  Link2,
+} from 'lucide-react';
+
+interface DirectoryUser {
+  id: string;
+  email: string;
+  fullName: string;
+  role: string;
+}
+
+interface InternalShare {
+  id: string;
+  userId: string;
+  fullName: string;
+  email: string;
+  role: string;
+  permission: 'view' | 'edit';
+}
+
+interface FileWithShares extends FileItem {
+  sharedWith?: Array<{ userId: string; fullName: string; email: string; permission: 'view' | 'edit' }>;
+  hasPublicLink?: boolean;
+  permission?: 'view' | 'edit';
+}
+
+const IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'webp', 'svg']);
+function isDesignEditable(file: { name: string; extension: string }): boolean {
+  return IMAGE_EXTS.has(file.extension.toLowerCase()) || file.name.toLowerCase().endsWith('.studio.json');
+}
+
+export default function FilesPage() {
+  const [viewScope, setViewScope] = useState<'mine' | 'shared'>('mine');
+  const [folders, setFolders] = useState<FolderItem[]>([]);
+  const [files, setFiles] = useState<FileWithShares[]>([]);
+  const [currentFolder, setCurrentFolder] = useState<FolderItem | null>(null);
+  const [breadcrumb, setBreadcrumb] = useState<FolderItem[]>([]);
+  const [search, setSearch] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+
+  // Sharing Hub state
+  const [sharingFile, setSharingFile] = useState<FileItem | null>(null);
+  const [shareUrl, setShareUrl] = useState<string | null>(null);
+  const [directoryUsers, setDirectoryUsers] = useState<DirectoryUser[]>([]);
+  const [internalShares, setInternalShares] = useState<InternalShare[]>([]);
+  const [shareTargetUserId, setShareTargetUserId] = useState('');
+  const [sharePermission, setSharePermission] = useState<'view' | 'edit'>('view');
+  const [mailAccounts, setMailAccounts] = useState<MailAccountItem[]>([]);
+  const [sendAccountId, setSendAccountId] = useState('');
+  const [sendToEmail, setSendToEmail] = useState('');
+  const [sendNote, setSendNote] = useState('');
+  const [shareStatus, setShareStatus] = useState<string | null>(null);
+
+  const folderDialogRef = useRef<HTMLDialogElement>(null);
+  const docDialogRef = useRef<HTMLDialogElement>(null);
+  const shareDialogRef = useRef<HTMLDialogElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const [newFolderName, setNewFolderName] = useState('');
+  const [newCustomerRef, setNewCustomerRef] = useState('');
+  const [newOrderRef, setNewOrderRef] = useState('');
+  const [newDocName, setNewDocName] = useState('');
+  const [newDocType, setNewDocType] = useState<'docx' | 'xlsx' | 'pptx' | 'txt'>('docx');
+
+  const loadData = useCallback(async (folderId: string | null, query: string, scope: 'mine' | 'shared') => {
+    if (scope === 'shared') {
+      const dRes = await apiFetch<{ files: FileItem[] }>('/files/shared-with-me');
+      setFolders([]);
+      const q = query.trim().toLowerCase();
+      setFiles(q ? dRes.files.filter((f) => f.name.toLowerCase().includes(q)) : dRes.files);
+      return;
+    }
+
+    const folderQuery = folderId ? `?parentId=${encodeURIComponent(folderId)}` : '';
+    const fileParams = new URLSearchParams();
+    if (query.trim()) {
+      fileParams.set('q', query.trim());
+    } else if (folderId) {
+      fileParams.set('folderId', folderId);
+    }
+
+    const [fRes, dRes] = await Promise.all([
+      apiFetch<{ folders: FolderItem[] }>(`/folders${folderQuery}`),
+      apiFetch<{ files: FileItem[] }>(`/files${fileParams.toString() ? `?${fileParams}` : ''}`),
+    ]);
+    setFolders(query.trim() ? [] : fRes.folders);
+    setFiles(dRes.files);
+  }, []);
+
+  useEffect(() => {
+    loadData(currentFolder?.id ?? null, search, viewScope).catch(() => undefined);
+  }, [currentFolder, search, viewScope, loadData]);
+
+  function openFolder(folder: FolderItem) {
+    setSearch('');
+    setCurrentFolder(folder);
+    setBreadcrumb((prev) => [...prev, folder]);
+  }
+
+  function jumpToCrumb(index: number) {
+    if (index === -1) {
+      setCurrentFolder(null);
+      setBreadcrumb([]);
+      return;
+    }
+    const target = breadcrumb[index];
+    setCurrentFolder(target);
+    setBreadcrumb((prev) => prev.slice(0, index + 1));
+  }
+
+  async function handleCreateFolder(e: FormEvent) {
+    e.preventDefault();
+    if (!newFolderName.trim()) return;
+    setBusy(true);
+    try {
+      await apiFetch('/folders', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: newFolderName.trim(),
+          parentId: currentFolder?.id ?? null,
+          customerRef: newCustomerRef.trim() || null,
+          orderRef: newOrderRef.trim() || null,
+        }),
+      });
+      setNewFolderName('');
+      setNewCustomerRef('');
+      setNewOrderRef('');
+      folderDialogRef.current?.close();
+      await loadData(currentFolder?.id ?? null, search, viewScope);
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : 'Složku se nepodařilo vytvořit.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleCreateDocument(e: FormEvent) {
+    e.preventDefault();
+    if (!newDocName.trim()) return;
+    setBusy(true);
+    setMessage(null);
+    try {
+      const res = await apiFetch<{ file: FileItem }>('/files/create', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: newDocName.trim(),
+          type: newDocType,
+          folderId: currentFolder?.id ?? null,
+        }),
+      });
+      setNewDocName('');
+      docDialogRef.current?.close();
+      await loadData(currentFolder?.id ?? null, search, viewScope);
+      setMessage(`Dokument „${res.file.name}“ byl vytvořen.`);
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : 'Dokument se nepodařilo vytvořit.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleUpload(file: File | undefined) {
+    if (!file) return;
+    setBusy(true);
+    setMessage(null);
+    try {
+      const form = new FormData();
+      if (currentFolder?.id) form.append('folderId', currentFolder.id);
+      form.append('file', file);
+      await apiFetch('/files/upload', { method: 'POST', body: form });
+      await loadData(currentFolder?.id ?? null, search, viewScope);
+      setMessage(`Soubor „${file.name}“ byl nahrán.`);
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : 'Nahrání selhalo.');
+    } finally {
+      setBusy(false);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  }
+
+  async function handleShare(file: FileItem) {
+    setSharingFile(file);
+    setShareStatus(null);
+    setSendToEmail('');
+    setSendNote('');
+    setShareTargetUserId('');
+    setSharePermission('view');
+    try {
+      const [sharesRes, usersRes, mailRes] = await Promise.all([
+        apiFetch<{ userShares: InternalShare[]; links: ShareLinkItem[] }>(`/files/${file.id}/shares`),
+        apiFetch<{ users: DirectoryUser[] }>('/users/directory'),
+        apiFetch<{ accounts: MailAccountItem[] }>('/mail/accounts').catch(() => ({ accounts: [] as MailAccountItem[] })),
+      ]);
+      setInternalShares(sharesRes.userShares);
+      setDirectoryUsers(usersRes.users);
+      setMailAccounts(mailRes.accounts);
+      if (mailRes.accounts.length > 0 && !sendAccountId) {
+        setSendAccountId(mailRes.accounts[0].id);
+      }
+
+      if (sharesRes.links.length > 0) {
+        setShareUrl(`${API_URL}/share/${sharesRes.links[0].token}`);
+      } else {
+        const created = await apiFetch<{ share: ShareLinkItem }>(`/files/${file.id}/share`, {
+          method: 'POST',
+          body: JSON.stringify({ expiresInDays: 7 }),
+        });
+        setShareUrl(`${API_URL}/share/${created.share.token}`);
+      }
+      shareDialogRef.current?.showModal();
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : 'Sdílení se nepodařilo otevřít.');
+    }
+  }
+
+  async function handleAddUserShare(e: FormEvent) {
+    e.preventDefault();
+    if (!sharingFile || !shareTargetUserId) return;
+    setBusy(true);
+    setShareStatus(null);
+    try {
+      await apiFetch(`/files/${sharingFile.id}/shares/user`, {
+        method: 'POST',
+        body: JSON.stringify({ userId: shareTargetUserId, permission: sharePermission }),
+      });
+      const refreshed = await apiFetch<{ userShares: InternalShare[]; links: ShareLinkItem[] }>(
+        `/files/${sharingFile.id}/shares`
+      );
+      setInternalShares(refreshed.userShares);
+      setShareTargetUserId('');
+      setShareStatus('Přístup pro uživatele byl uložen.');
+      await loadData(currentFolder?.id ?? null, search, viewScope);
+    } catch (err) {
+      setShareStatus(err instanceof Error ? err.message : 'Sdílení selhalo.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleRemoveUserShare(userId: string) {
+    if (!sharingFile) return;
+    await apiFetch(`/files/${sharingFile.id}/shares/user/${userId}`, { method: 'DELETE' });
+    setInternalShares((prev) => prev.filter((s) => s.userId !== userId));
+    await loadData(currentFolder?.id ?? null, search, viewScope);
+  }
+
+  async function handleSendShareLinkByEmail(e: FormEvent) {
+    e.preventDefault();
+    if (!sharingFile || !shareUrl || !sendAccountId || !sendToEmail.trim()) return;
+    setBusy(true);
+    setShareStatus(null);
+    try {
+      const noteHtml = sendNote.trim() ? `<p>${sendNote.trim().replace(/\n/g, '<br/>')}</p>` : '';
+      await apiFetch(`/mail/accounts/${sendAccountId}/send`, {
+        method: 'POST',
+        body: JSON.stringify({
+          to: sendToEmail.trim(),
+          subject: `Sdílený dokument: ${sharingFile.name}`,
+          text: `${sendNote ? `${sendNote}\n\n` : ''}Sdílím s vámi dokument "${sharingFile.name}":\n${shareUrl}`,
+          html: `${noteHtml}<p>Sdílím s vámi dokument <strong>${sharingFile.name}</strong>:</p><p><a href="${shareUrl}">${shareUrl}</a></p>`,
+        }),
+      });
+      setSendToEmail('');
+      setSendNote('');
+      setShareStatus('Odkaz byl odeslán e-mailem.');
+    } catch (err) {
+      setShareStatus(err instanceof Error ? err.message : 'Odeslání e-mailem selhalo.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleDelete(file: FileItem) {
+    if (!confirm(`Opravdu smazat soubor „${file.name}“?`)) return;
+    try {
+      await apiFetch(`/files/${file.id}`, { method: 'DELETE' });
+      await loadData(currentFolder?.id ?? null, search, viewScope);
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : 'Soubor se nepodařilo smazat.');
+    }
+  }
+
+  return (
+    <AppShell fullWidth>
+      <header className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 mb-5">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight">Soubory a Office</h1>
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-0.5 text-xs font-medium">
+              <button
+                type="button"
+                onClick={() => setViewScope('mine')}
+                className={`px-3 py-1 rounded-md cursor-pointer ${
+                  viewScope === 'mine' ? 'bg-slate-900 text-white dark:bg-blue-600' : 'text-slate-600 dark:text-slate-400'
+                }`}
+              >
+                Moje úložiště
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewScope('shared')}
+                className={`px-3 py-1 rounded-md cursor-pointer ${
+                  viewScope === 'shared' ? 'bg-slate-900 text-white dark:bg-blue-600' : 'text-slate-600 dark:text-slate-400'
+                }`}
+              >
+                Sdíleno se mnou
+              </button>
+            </div>
+
+            {viewScope === 'mine' && (
+              <nav aria-label="Cesta složek" className="flex flex-wrap items-center gap-1 text-sm text-slate-500 ml-1">
+                <button type="button" onClick={() => jumpToCrumb(-1)} className="hover:text-blue-600 cursor-pointer">
+                  Úložiště
+                </button>
+                {breadcrumb.map((item, idx) => (
+                  <span key={item.id} className="inline-flex items-center gap-1">
+                    <span>/</span>
+                    <button
+                      type="button"
+                      onClick={() => jumpToCrumb(idx)}
+                      className="hover:text-blue-600 cursor-pointer"
+                    >
+                      {item.name}
+                    </button>
+                  </span>
+                ))}
+              </nav>
+            )}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => docDialogRef.current?.showModal()}
+            className="inline-flex items-center gap-2 rounded-lg border border-blue-300 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 px-3 py-2 text-sm font-medium hover:bg-blue-100 dark:hover:bg-blue-950/70 cursor-pointer"
+          >
+            <FilePlus2 className="h-4 w-4" aria-hidden="true" />
+            Nový dokument
+          </button>
+
+          <button
+            type="button"
+            onClick={() => folderDialogRef.current?.showModal()}
+            className="inline-flex items-center gap-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm font-medium hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+          >
+            <FolderPlus className="h-4 w-4" aria-hidden="true" />
+            Nová složka
+          </button>
+
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => fileInputRef.current?.click()}
+            className="inline-flex items-center gap-2 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white px-3 py-2 text-sm font-medium cursor-pointer"
+          >
+            <Upload className="h-4 w-4" aria-hidden="true" />
+            Nahrát soubor
+          </button>
+          <input
+            ref={fileInputRef}
+            type="file"
+            className="hidden"
+            onChange={(e) => handleUpload(e.target.files?.[0])}
+          />
+        </div>
+      </header>
+
+      <div className="relative mb-4">
+        <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" aria-hidden="true" />
+        <input
+          type="search"
+          placeholder="Hledat soubory podle názvu…"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          className="w-full sm:w-80 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 pl-9 pr-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+        />
+      </div>
+
+      {message && (
+        <div className="mb-4 flex items-center justify-between rounded-lg border border-blue-200 dark:border-blue-900 bg-blue-50 dark:bg-blue-950/40 px-3 py-2 text-sm">
+          <span>{message}</span>
+          <button type="button" onClick={() => setMessage(null)} aria-label="Zavřít zprávu" className="cursor-pointer">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
+
+      {folders.length > 0 && (
+        <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 mb-6">
+          {folders.map((folder) => (
+            <button
+              key={folder.id}
+              type="button"
+              onClick={() => openFolder(folder)}
+              className="flex items-start gap-3 text-left rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 hover:border-blue-400 transition-colors cursor-pointer"
+            >
+              <Folder className="h-5 w-5 text-blue-600 shrink-0 mt-0.5" aria-hidden="true" />
+              <div className="min-w-0">
+                <p className="font-medium text-sm truncate">{folder.name}</p>
+                {(folder.customerRef || folder.orderRef) && (
+                  <p className="text-xs text-slate-500 truncate mt-0.5">
+                    {[folder.customerRef, folder.orderRef].filter(Boolean).join(' · ')}
+                  </p>
+                )}
+              </div>
+            </button>
+          ))}
+        </section>
+      )}
+
+      <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
+        <table className="w-full text-sm text-left">
+          <thead className="border-b border-slate-200 dark:border-slate-800 text-xs uppercase text-slate-500 dark:text-slate-400">
+            <tr>
+              <th className="px-4 py-3 font-medium">Název</th>
+              <th className="px-4 py-3 font-medium">Velikost</th>
+              <th className="px-4 py-3 font-medium">Verze</th>
+              <th className="px-4 py-3 font-medium hidden md:table-cell">Sdíleno s</th>
+              <th className="px-4 py-3 font-medium hidden sm:table-cell">Nahrál</th>
+              <th className="px-4 py-3 font-medium text-right">Akce</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+            {files.length === 0 ? (
+              <tr>
+                <td colSpan={6} className="px-4 py-10 text-center text-slate-500">
+                  Zatím tu nejsou žádné soubory. Nahraj první dokument (.docx, .xlsx, .pptx, .pdf…).
+                </td>
+              </tr>
+            ) : (
+              files.map((file) => (
+                <tr key={file.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                  <td className="px-4 py-3">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <FileText className="h-4 w-4 text-slate-400 shrink-0" aria-hidden="true" />
+                      {file.isOfficeEditable ? (
+                        <Link
+                          href={`/editor/${file.id}`}
+                          className="font-medium truncate max-w-[260px] hover:text-blue-600 hover:underline"
+                        >
+                          {file.name}
+                        </Link>
+                      ) : isDesignEditable(file) ? (
+                        <Link
+                          href={`/design?fileId=${file.id}&name=${encodeURIComponent(file.name)}`}
+                          className="font-medium truncate max-w-[260px] hover:text-indigo-600 hover:underline"
+                        >
+                          {file.name}
+                        </Link>
+                      ) : (
+                        <span className="font-medium truncate max-w-[260px]">{file.name}</span>
+                      )}
+                    </div>
+                  </td>
+                  <td className="px-4 py-3 whitespace-nowrap text-slate-500">{formatBytes(file.sizeBytes)}</td>
+                  <td className="px-4 py-3 whitespace-nowrap text-slate-500">v{file.version}</td>
+                  <td className="px-4 py-3 hidden md:table-cell">
+                    {viewScope === 'shared' ? (
+                      <span className="inline-flex items-center rounded-full bg-blue-50 dark:bg-blue-950/60 px-2 py-0.5 text-[11px] font-medium text-blue-700 dark:text-blue-300">
+                        Sdíleno se mnou ({file.permission === 'edit' ? 'úpravy' : 'čtení'})
+                      </span>
+                    ) : (file.sharedWith && file.sharedWith.length > 0) || file.hasPublicLink ? (
+                      <button
+                        type="button"
+                        onClick={() => handleShare(file)}
+                        className="flex flex-wrap items-center gap-1 text-left cursor-pointer"
+                        title="Spravovat sdílení"
+                      >
+                        {(file.sharedWith ?? []).map((u) => (
+                          <span
+                            key={u.userId}
+                            className="inline-flex items-center gap-1 rounded-full bg-slate-100 dark:bg-slate-800 px-2 py-0.5 text-[11px] text-slate-700 dark:text-slate-200 hover:bg-blue-100 dark:hover:bg-blue-950"
+                          >
+                            <Users className="h-3 w-3 text-slate-500" aria-hidden="true" />
+                            <span>{u.fullName}</span>
+                          </span>
+                        ))}
+                        {file.hasPublicLink && (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 dark:bg-emerald-950/50 px-2 py-0.5 text-[11px] text-emerald-700 dark:text-emerald-300">
+                            <Link2 className="h-3 w-3" aria-hidden="true" />
+                            Odkaz
+                          </span>
+                        )}
+                      </button>
+                    ) : (
+                      <span className="text-xs text-slate-400">Pouze já</span>
+                    )}
+                  </td>
+                  <td className="px-4 py-3 whitespace-nowrap text-slate-500 hidden sm:table-cell">
+                    {file.uploadedBy}
+                  </td>
+                  <td className="px-4 py-3">
+                    <div className="flex items-center justify-end gap-1.5">
+                      {file.isOfficeEditable && (
+                        <Link
+                          href={`/editor/${file.id}`}
+                          className="inline-flex items-center gap-1 rounded-md bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 px-2 py-1 text-xs font-medium hover:bg-blue-100 dark:hover:bg-blue-900"
+                        >
+                          <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                          Upravit
+                        </Link>
+                      )}
+                      {isDesignEditable(file) && (
+                        <Link
+                          href={`/design?fileId=${file.id}&name=${encodeURIComponent(file.name)}`}
+                          className="inline-flex items-center gap-1 rounded-md bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 px-2 py-1 text-xs font-medium hover:bg-indigo-100 dark:hover:bg-indigo-900"
+                        >
+                          <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                          Upravit
+                        </Link>
+                      )}
+                      <a
+                        href={`${API_URL}/files/${file.id}/download`}
+                        className="p-1.5 rounded-md text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+                        title="Stáhnout"
+                      >
+                        <Download className="h-4 w-4" aria-hidden="true" />
+                      </a>
+                      <button
+                        type="button"
+                        onClick={() => handleShare(file)}
+                        className="p-1.5 rounded-md text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                        title="Vytvořit sdílený odkaz"
+                      >
+                        <Share2 className="h-4 w-4" aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDelete(file)}
+                        className="p-1.5 rounded-md text-red-500 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
+                        title="Smazat"
+                      >
+                        <Trash2 className="h-4 w-4" aria-hidden="true" />
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
+      </div>
+
+      {/* Native modal dialog: Nový dokument */}
+      <dialog
+        ref={docDialogRef}
+        className="m-auto w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-6 text-slate-900 dark:text-slate-100 shadow-xl"
+      >
+        <h2 className="text-lg font-semibold mb-4">Vytvořit nový dokument</h2>
+        <form onSubmit={handleCreateDocument} className="space-y-3">
+          <div>
+            <label htmlFor="docName" className="block text-sm font-medium mb-1">
+              Název dokumentu
+            </label>
+            <input
+              id="docName"
+              required
+              value={newDocName}
+              onChange={(e) => setNewDocName(e.target.value)}
+              placeholder="např. Cenová nabídka"
+              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm"
+            />
+          </div>
+          <div>
+            <label htmlFor="docType" className="block text-sm font-medium mb-1">
+              Typ dokumentu
+            </label>
+            <select
+              id="docType"
+              value={newDocType}
+              onChange={(e) => setNewDocType(e.target.value as 'docx' | 'xlsx' | 'pptx' | 'txt')}
+              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm"
+            >
+              <option value="docx">Word dokument (.docx)</option>
+              <option value="xlsx">Excel tabulka (.xlsx)</option>
+              <option value="pptx">PowerPoint prezentace (.pptx)</option>
+              <option value="txt">Textový soubor (.txt)</option>
+            </select>
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => docDialogRef.current?.close()}
+              className="rounded-lg border border-slate-300 dark:border-slate-700 px-3 py-1.5 text-sm cursor-pointer"
+            >
+              Zrušit
+            </button>
+            <button
+              type="submit"
+              disabled={busy}
+              className="rounded-lg bg-blue-600 hover:bg-blue-700 text-white px-4 py-1.5 text-sm font-medium cursor-pointer"
+            >
+              Vytvořit
+            </button>
+          </div>
+        </form>
+      </dialog>
+
+      {/* Native modal dialog: Nová složka */}
+      <dialog
+        ref={folderDialogRef}
+        className="m-auto w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-6 text-slate-900 dark:text-slate-100 shadow-xl"
+      >
+        <h2 className="text-lg font-semibold mb-4">Nová složka</h2>
+        <form onSubmit={handleCreateFolder} className="space-y-3">
+          <div>
+            <label htmlFor="folderName" className="block text-sm font-medium mb-1">
+              Název složky
+            </label>
+            <input
+              id="folderName"
+              required
+              autoFocus
+              value={newFolderName}
+              onChange={(e) => setNewFolderName(e.target.value)}
+              placeholder="např. Dokumenty"
+              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm"
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => folderDialogRef.current?.close()}
+              className="rounded-lg border border-slate-300 dark:border-slate-700 px-3 py-1.5 text-sm cursor-pointer"
+            >
+              Zrušit
+            </button>
+            <button
+              type="submit"
+              disabled={busy}
+              className="rounded-lg bg-blue-600 hover:bg-blue-700 text-white px-4 py-1.5 text-sm font-medium cursor-pointer"
+            >
+              Vytvořit
+            </button>
+          </div>
+        </form>
+      </dialog>
+
+      {/* Native modal dialog: Sdílení dokumentu (uživatelé + odkaz + odeslat e-mailem) */}
+      <dialog
+        ref={shareDialogRef}
+        className="m-auto w-full max-w-xl rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-6 text-slate-900 dark:text-slate-100 shadow-2xl"
+      >
+        <div className="flex items-center justify-between mb-4">
+          <h2 className="text-lg font-semibold truncate">
+            Sdílení: {sharingFile?.name}
+          </h2>
+          <button
+            type="button"
+            onClick={() => shareDialogRef.current?.close()}
+            className="p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        {shareStatus && (
+          <p className="mb-3 rounded-lg bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-900 px-3 py-2 text-xs text-blue-800 dark:text-blue-200">
+            {shareStatus}
+          </p>
+        )}
+
+        {/* Section 1: Internal Portal Users */}
+        <section className="space-y-3 pb-4 border-b border-slate-200 dark:border-slate-800">
+          <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500 flex items-center gap-1.5">
+            <Users className="h-3.5 w-3.5" aria-hidden="true" />
+            Sdílet s uživateli portálu
+          </h3>
+          <form onSubmit={handleAddUserShare} className="flex flex-wrap gap-2 text-sm">
+            <select
+              required
+              value={shareTargetUserId}
+              onChange={(e) => setShareTargetUserId(e.target.value)}
+              className="flex-1 min-w-[180px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-1.5"
+            >
+              <option value="">Vyber uživatele…</option>
+              {directoryUsers.map((u) => (
+                <option key={u.id} value={u.id}>
+                  {u.fullName} ({u.email})
+                </option>
+              ))}
+            </select>
+            <select
+              value={sharePermission}
+              onChange={(e) => setSharePermission(e.target.value as 'view' | 'edit')}
+              className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-1.5"
+            >
+              <option value="view">Čtení</option>
+              <option value="edit">Úpravy</option>
+            </select>
+            <button
+              type="submit"
+              disabled={busy}
+              className="rounded-lg bg-blue-600 hover:bg-blue-700 text-white px-3 py-1.5 text-sm font-medium cursor-pointer"
+            >
+              Přidat
+            </button>
+          </form>
+
+          {internalShares.length > 0 && (
+            <ul className="space-y-1.5">
+              {internalShares.map((s) => (
+                <li
+                  key={s.id}
+                  className="flex items-center justify-between rounded-lg bg-slate-50 dark:bg-slate-950 px-3 py-1.5 text-xs"
+                >
+                  <span>
+                    <strong>{s.fullName}</strong> <span className="text-slate-500">({s.email})</span>
+                  </span>
+                  <span className="flex items-center gap-2">
+                    <span className="rounded bg-slate-200 dark:bg-slate-800 px-1.5 py-0.5 text-[10px]">
+                      {s.permission === 'edit' ? 'Úpravy' : 'Čtení'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveUserShare(s.userId)}
+                      className="text-red-500 hover:underline cursor-pointer"
+                    >
+                      Odebrat
+                    </button>
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+
+        {/* Section 2: Public Link */}
+        <section className="space-y-2 py-4 border-b border-slate-200 dark:border-slate-800">
+          <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500 flex items-center gap-1.5">
+            <Link2 className="h-3.5 w-3.5" aria-hidden="true" />
+            Veřejný odkaz (platnost 7 dní)
+          </h3>
+          <div className="flex gap-2">
+            <input
+              type="text"
+              readOnly
+              value={shareUrl ?? ''}
+              onFocus={(e) => e.currentTarget.select()}
+              className="flex-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-1.5 text-xs font-mono"
+            />
+            <button
+              type="button"
+              onClick={() => {
+                if (shareUrl) {
+                  navigator.clipboard.writeText(shareUrl).catch(() => undefined);
+                  setShareStatus('Odkaz zkopírován do schránky.');
+                }
+              }}
+              className="rounded-lg border border-slate-300 dark:border-slate-700 px-3 py-1.5 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+            >
+              Kopírovat
+            </button>
+          </div>
+        </section>
+
+        {/* Section 3: Send Link by Email */}
+        <section className="space-y-2 pt-4">
+          <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500 flex items-center gap-1.5">
+            <Send className="h-3.5 w-3.5" aria-hidden="true" />
+            Odeslat odkaz e-mailem
+          </h3>
+          {mailAccounts.length === 0 ? (
+            <p className="text-xs text-slate-500">
+              Pro odeslání odkazu e-mailem nejprve připoj schránku v sekci <strong>E-mail</strong>.
+            </p>
+          ) : (
+            <form onSubmit={handleSendShareLinkByEmail} className="space-y-2 text-sm">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <select
+                  value={sendAccountId}
+                  onChange={(e) => setSendAccountId(e.target.value)}
+                  className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-1.5 text-xs"
+                >
+                  {mailAccounts.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      Z: {a.emailAddress}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  required
+                  type="email"
+                  placeholder="Komu (e-mail příjemce)"
+                  value={sendToEmail}
+                  onChange={(e) => setSendToEmail(e.target.value)}
+                  className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-1.5 text-xs"
+                />
+              </div>
+              <input
+                placeholder="Volitelná zpráva…"
+                value={sendNote}
+                onChange={(e) => setSendNote(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-1.5 text-xs"
+              />
+              <div className="flex justify-end pt-1">
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white px-4 py-1.5 text-xs font-medium cursor-pointer"
+                >
+                  <Send className="h-3.5 w-3.5" aria-hidden="true" />
+                  Odeslat odkaz e-mailem
+                </button>
+              </div>
+            </form>
+          )}
+        </section>
+      </dialog>
+    </AppShell>
+  );
+}

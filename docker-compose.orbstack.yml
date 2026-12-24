@@ -1,0 +1,49 @@
+# Lokální override pro rychlé testování na OrbStack (named volumes místo SMB bind-mountů)
+services:
+  postgres:
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./apps/api/src/db/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+
+  redis:
+    volumes:
+      - redisdata:/data
+
+  onlyoffice:
+    ports: !override
+      - "6702:80"
+    volumes:
+      - onlyoffice_data:/var/www/onlyoffice/Data
+      - onlyoffice_logs:/var/log/onlyoffice
+
+  api:
+    ports: !override
+      - "6701:4000"
+    environment:
+      PUBLIC_WEB_URL: http://localhost:6700
+      PUBLIC_API_URL: http://localhost:6701
+      PUBLIC_ONLYOFFICE_URL: http://localhost:6702
+    volumes:
+      - storagedata:/data/storage
+
+  worker:
+    volumes:
+      - storagedata:/data/storage
+
+  web:
+    ports: !override
+      - "6700:3000"
+    build:
+      args:
+        NEXT_PUBLIC_API_URL: http://localhost:6701
+        NEXT_PUBLIC_ONLYOFFICE_URL: http://localhost:6702
+    environment:
+      NEXT_PUBLIC_API_URL: http://localhost:6701
+      NEXT_PUBLIC_ONLYOFFICE_URL: http://localhost:6702
+
+volumes:
+  pgdata:
+  redisdata:
+  onlyoffice_data:
+  onlyoffice_logs:
+  storagedata:

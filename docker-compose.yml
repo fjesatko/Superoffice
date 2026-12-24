@@ -1,0 +1,138 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: superoffice-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-superoffice}
+      POSTGRES_USER: ${POSTGRES_USER:-superoffice}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change_me_postgres_password}
+    volumes:
+      - ${HOST_POSTGRES_PATH:-./data/postgres}:/var/lib/postgresql/data
+      - ./apps/api/src/db/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-superoffice} -d ${POSTGRES_DB:-superoffice}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - superoffice_net
+
+  redis:
+    image: redis:7-alpine
+    container_name: superoffice-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:-change_me_redis_password}"]
+    volumes:
+      - ${HOST_REDIS_PATH:-./data/redis}:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD:-change_me_redis_password}", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - superoffice_net
+
+  onlyoffice:
+    image: onlyoffice/documentserver:latest
+    container_name: superoffice-onlyoffice
+    restart: unless-stopped
+    ports:
+      - "${ONLYOFFICE_PORT:-6702}:80"
+    environment:
+      JWT_ENABLED: "true"
+      JWT_SECRET: ${ONLYOFFICE_JWT_SECRET:-change_me_onlyoffice_jwt_secret_min_32_chars}
+      JWT_HEADER: Authorization
+      JWT_IN_BODY: "true"
+      ALLOW_PRIVATE_IP_ADDRESS: "true"
+      ALLOW_META_IP_ADDRESS: "false"
+    volumes:
+      - ${HOST_ONLYOFFICE_DATA_PATH:-./data/onlyoffice/data}:/var/www/onlyoffice/Data
+      - ${HOST_ONLYOFFICE_LOGS_PATH:-./data/onlyoffice/logs}:/var/log/onlyoffice
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost/healthcheck || exit 1"]
+      interval: 20s
+      timeout: 10s
+      retries: 10
+    networks:
+      - superoffice_net
+
+  api:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    container_name: superoffice-api
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    ports:
+      - "${API_PORT:-6701}:4000"
+    environment:
+      NODE_ENV: production
+      PORT: 4000
+      DATABASE_URL: postgresql://${POSTGRES_USER:-superoffice}:${POSTGRES_PASSWORD:-change_me_postgres_password}@postgres:5432/${POSTGRES_DB:-superoffice}
+      REDIS_URL: redis://:${REDIS_PASSWORD:-change_me_redis_password}@redis:6379
+      STORAGE_DIR: /data/storage
+      PUBLIC_WEB_URL: ${PUBLIC_WEB_URL:-http://localhost:6700}
+      PUBLIC_API_URL: ${PUBLIC_API_URL:-http://localhost:6701}
+      PUBLIC_ONLYOFFICE_URL: ${PUBLIC_ONLYOFFICE_URL:-http://localhost:6702}
+      INTERNAL_API_URL: ${INTERNAL_API_URL:-http://api:4000}
+      ONLYOFFICE_JWT_SECRET: ${ONLYOFFICE_JWT_SECRET:-change_me_onlyoffice_jwt_secret_min_32_chars}
+      SESSION_SECRET: ${SESSION_SECRET:-change_me_session_secret_min_32_chars}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:-change_me_32_byte_hex_or_passphrase}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@firma.cz}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-change_me_admin_password}
+      ADMIN_NAME: ${ADMIN_NAME:-Administrátor}
+    volumes:
+      - ${HOST_STORAGE_PATH:-./data/storage}:/data/storage
+    networks:
+      - superoffice_net
+
+  worker:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    container_name: superoffice-worker
+    restart: unless-stopped
+    command: ["node", "apps/api/dist/worker.js"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://${POSTGRES_USER:-superoffice}:${POSTGRES_PASSWORD:-change_me_postgres_password}@postgres:5432/${POSTGRES_DB:-superoffice}
+      REDIS_URL: redis://:${REDIS_PASSWORD:-change_me_redis_password}@redis:6379
+      STORAGE_DIR: /data/storage
+    volumes:
+      - ${HOST_STORAGE_PATH:-./data/storage}:/data/storage
+    networks:
+      - superoffice_net
+
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+      args:
+        NEXT_PUBLIC_API_URL: ${PUBLIC_API_URL:-http://localhost:6701}
+        NEXT_PUBLIC_ONLYOFFICE_URL: ${PUBLIC_ONLYOFFICE_URL:-http://localhost:6702}
+    container_name: superoffice-web
+    restart: unless-stopped
+    depends_on:
+      - api
+    ports:
+      - "${WEB_PORT:-6700}:3000"
+    environment:
+      NODE_ENV: production
+      NEXT_PUBLIC_API_URL: ${PUBLIC_API_URL:-http://localhost:6701}
+      NEXT_PUBLIC_ONLYOFFICE_URL: ${PUBLIC_ONLYOFFICE_URL:-http://localhost:6702}
+    networks:
+      - superoffice_net
+
+networks:
+  superoffice_net:
+    driver: bridge

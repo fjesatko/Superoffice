@@ -1,0 +1,38 @@
+{
+  "name": "@superoffice/api",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/server.js",
+    "start:worker": "node dist/worker.js",
+    "dev": "tsx watch src/server.ts",
+    "dev:worker": "tsx watch src/worker.ts"
+  },
+  "dependencies": {
+    "@fastify/cookie": "^11.0.2",
+    "@fastify/cors": "^11.0.1",
+    "@fastify/multipart": "^9.0.3",
+    "@superoffice/shared": "0.1.0",
+    "bullmq": "^5.53.2",
+    "fastify": "^5.3.3",
+    "imapflow": "^1.0.186",
+    "ioredis": "^5.6.1",
+    "jsonwebtoken": "^9.0.2",
+    "jszip": "^3.10.1",
+    "mailparser": "^3.7.3",
+    "nodemailer": "^6.10.1",
+    "pg": "^8.15.6",
+    "zod": "^3.25.28"
+  },
+  "devDependencies": {
+    "@types/jsonwebtoken": "^9.0.9",
+    "@types/mailparser": "^3.4.6",
+    "@types/node": "^22.15.17",
+    "@types/nodemailer": "^6.4.17",
+    "@types/pg": "^8.15.1",
+    "tsx": "^4.19.4",
+    "typescript": "^5.8.3"
+  }
+}
