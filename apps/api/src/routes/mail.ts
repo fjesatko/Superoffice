@@ -11,7 +11,8 @@ import { classifyEmail } from '../lib/ai.js';
 import { decryptSecret, encryptSecret } from '../lib/crypto.js';
 import { isOfficeEditable } from '../lib/onlyoffice.js';
 import { enqueueDocumentIndex } from '../lib/queue.js';
-import { generateStorageKey, saveBuffer } from '../lib/storage.js';
+import { saveBuffer } from '../lib/storage.js';
+import { resolveStorageKeyForUserFile, resolveUserNasRoot } from './files.js';
 
 const accountSchema = z.object({
   label: z.string().min(1).max(120),
@@ -703,25 +704,28 @@ export async function mailRoutes(app: FastifyInstance): Promise<void> {
 
         const safeName = path.basename(att.filename || `priloha-${idxNum + 1}`);
         const extension = path.extname(safeName).replace(/^\./, '').toLowerCase() || 'bin';
-        const storageKey = generateStorageKey(extension);
+        const nasRoot = await resolveUserNasRoot(user.nasFolder);
+        const storageKey = await resolveStorageKeyForUserFile(nasRoot, targetFolderId, safeName, extension);
+        const finalFileName = path.basename(storageKey);
         const onlyOfficeKey = crypto.randomUUID();
         const buffer = Buffer.from(att.content);
 
         await saveBuffer(storageKey, buffer);
 
         const inserted = await pool.query(
-          `INSERT INTO files (folder_id, name, mime_type, extension, size_bytes, storage_key, version, onlyoffice_key, uploaded_by)
-           VALUES ($1, $2, $3, $4, $5, $6, 1, $7, $8)
+          `INSERT INTO files (folder_id, name, mime_type, extension, size_bytes, storage_key, version, onlyoffice_key, uploaded_by, nas_root)
+           VALUES ($1, $2, $3, $4, $5, $6, 1, $7, $8, $9)
            RETURNING id, folder_id, name, mime_type, extension, size_bytes, version, created_at, updated_at`,
           [
             targetFolderId,
-            safeName,
+            finalFileName,
             att.contentType || 'application/octet-stream',
             extension,
             buffer.length,
             storageKey,
             onlyOfficeKey,
             user.id,
+            nasRoot,
           ]
         );
         const r = inserted.rows[0];

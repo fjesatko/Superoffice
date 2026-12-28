@@ -27,7 +27,7 @@ async function buildFolderRelativePath(folderId: string | null): Promise<string[
   return parts;
 }
 
-async function resolveStorageKeyForUserFile(
+export async function resolveStorageKeyForUserFile(
   nasRoot: string | null,
   folderId: string | null,
   fileName: string,
@@ -72,7 +72,7 @@ const createShareSchema = z.object({
   password: z.string().min(4).max(100).optional(),
 });
 
-async function resolveUserNasRoot(userNasFolder: string | null | undefined): Promise<string | null> {
+export async function resolveUserNasRoot(userNasFolder: string | null | undefined): Promise<string | null> {
   const assigned = (userNasFolder ?? '').replace(/^\/+|\/+$/g, '');
   if (assigned && !assigned.includes('..')) return assigned;
   const res = await pool.query(`SELECT value FROM app_settings WHERE key = 'storage' LIMIT 1`);
