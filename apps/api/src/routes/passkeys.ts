@@ -86,8 +86,7 @@ export async function passkeysRoutes(app: FastifyInstance): Promise<void> {
         { type: 'public-key', alg: -257 }, // RS256 (RSASSA-PKCS1-v1_5)
       ],
       authenticatorSelection: {
-        authenticatorAttachment: 'platform',
-        userVerification: 'required',
+        userVerification: 'preferred',
         residentKey: 'preferred',
       },
       excludeCredentials: existing.rows.map((r) => ({

@@ -23,14 +23,39 @@ function base64UrlToUint8Array(b64u: string): Uint8Array<ArrayBuffer> {
 export function isBiometricSupported(): boolean {
   return (
     typeof window !== 'undefined' &&
+    window.isSecureContext &&
     typeof window.PublicKeyCredential !== 'undefined' &&
     typeof navigator.credentials !== 'undefined'
   );
 }
 
+function getWebAuthnBlockReason(): string {
+  if (typeof window === 'undefined') return 'WebAuthn není v tomto prostředí k dispozici.';
+  const origin = window.location.origin;
+  const host = window.location.hostname;
+  const isIp = /^(\d{1,3}\.){3}\d{1,3}$/.test(host) || host.includes(':');
+  const checks = [
+    `origin=${origin}`,
+    `secure=${String(window.isSecureContext)}`,
+    `pkc=${String(typeof window.PublicKeyCredential !== 'undefined')}`,
+    `creds=${String(typeof navigator.credentials !== 'undefined')}`,
+  ].join(', ');
+
+  if (!window.isSecureContext) {
+    return `Prohlížeč nepovažuje připojení za zabezpečené (self-signed certifikát nebo HTTP). Použij platný HTTPS certifikát nebo localhost. [${checks}]`;
+  }
+  if (isIp && host !== '127.0.0.1') {
+    return `WebAuthn nefunguje přes IP adresu (${host}). Otevři aplikaci přes doménové jméno (např. https://office.domena.cz) nebo localhost. [${checks}]`;
+  }
+  if (typeof window.PublicKeyCredential === 'undefined' || typeof navigator.credentials === 'undefined') {
+    return `Tento prohlížeč nebo vestavěný WebView nepodporuje WebAuthn API (zkus Chrome, Safari nebo Edge mimo iframe). [${checks}]`;
+  }
+  return `Biometrika není dostupná. [${checks}]`;
+}
+
 export async function registerBiometricPasskey(deviceName?: string) {
   if (!isBiometricSupported()) {
-    throw new Error('Tento prohlížeč nebo připojení nepodporuje WebAuthn biometriku (vyžaduje HTTPS nebo localhost).');
+    throw new Error(getWebAuthnBlockReason());
   }
 
   const options = await apiFetch<{
@@ -90,7 +115,7 @@ export async function registerBiometricPasskey(deviceName?: string) {
 
 export async function loginWithBiometricPasskey(email?: string) {
   if (!isBiometricSupported()) {
-    throw new Error('Tento prohlížeč nepodporuje biometrické přihlášení (vyžaduje HTTPS nebo localhost).');
+    throw new Error(getWebAuthnBlockReason());
   }
 
   const options = await apiFetch<{
