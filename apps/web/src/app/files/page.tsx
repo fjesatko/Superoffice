@@ -32,12 +32,38 @@ import {
   Link2,
 } from 'lucide-react';
 
+function isSynologyOfficeFile(file: FileItem): boolean {
+  const ext = (file.extension || file.name.split('.').pop() || '').toLowerCase();
+  return ext === 'odoc' || ext === 'osheet' || ext === 'oslides';
+}
+
 function getFileIconMeta(file: FileItem): {
   icon: typeof FileText;
   cls: string;
   label: string;
 } {
   const ext = (file.extension || file.name.split('.').pop() || '').toLowerCase();
+  if (ext === 'odoc') {
+    return {
+      icon: FileText,
+      cls: 'bg-sky-100 text-sky-700 dark:bg-sky-950/70 dark:text-sky-300',
+      label: 'Synology Doc',
+    };
+  }
+  if (ext === 'osheet') {
+    return {
+      icon: FileSpreadsheet,
+      cls: 'bg-teal-100 text-teal-700 dark:bg-teal-950/70 dark:text-teal-300',
+      label: 'Synology Sheet',
+    };
+  }
+  if (ext === 'oslides') {
+    return {
+      icon: Presentation,
+      cls: 'bg-amber-100 text-amber-700 dark:bg-amber-950/70 dark:text-amber-300',
+      label: 'Synology Slides',
+    };
+  }
   if (['doc', 'docx', 'odt', 'rtf'].includes(ext)) {
     return {
       icon: FileText,
@@ -398,6 +424,22 @@ export default function FilesPage() {
     }
   }
 
+  async function handleConvertSynology(file: FileItem) {
+    setBusy(true);
+    setMessage(null);
+    try {
+      const res = await apiFetch<{ file: FileItem }>(`/files/${file.id}/convert`, {
+        method: 'POST',
+      });
+      await loadData(currentFolder?.id ?? null, search, viewScope);
+      router.push(`/editor/${res.file.id}`);
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : 'Převod souboru Synology Office selhal.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function handlePrint(file: FileItem) {
     const ext = (file.extension || file.name.split('.').pop() || '').toLowerCase();
     const isImage = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg'].includes(ext) || file.mimeType.startsWith('image/');
@@ -700,6 +742,18 @@ export default function FilesPage() {
                           <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
                           Upravit
                         </Link>
+                      )}
+                      {isSynologyOfficeFile(file) && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => handleConvertSynology(file)}
+                          className="inline-flex items-center gap-1 rounded-md bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 px-2 py-1 text-xs font-medium hover:bg-amber-100 dark:hover:bg-amber-900 cursor-pointer"
+                          title="Převést Synology Office do .docx/.xlsx/.pptx a otevřít v editoru"
+                        >
+                          <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                          Převést a upravit
+                        </button>
                       )}
                       {isDesignEditable(file) && (
                         <Link

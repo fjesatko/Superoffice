@@ -7,6 +7,7 @@ import { pool, logAudit } from '../db/index.js';
 import { hashPassword, requireAuth } from '../lib/auth.js';
 import { isOfficeEditable } from '../lib/onlyoffice.js';
 import { createBlankDocumentBuffer, getMimeTypeForNewDoc } from '../lib/officeTemplates.js';
+import { convertSynologyOfficeFile, isSynologyOfficeExt } from '../lib/synologyOffice.js';
 import { enqueueDocumentIndex } from '../lib/queue.js';
 import { deleteStoredFile, generateStorageKey, readBuffer, resolveSafeStoragePath, saveBuffer } from '../lib/storage.js';
 import { createNotification } from '../lib/notifications.js';
@@ -417,6 +418,92 @@ export async function filesRoutes(app: FastifyInstance): Promise<void> {
         updatedAt: new Date(r.updated_at).toISOString(),
       },
     });
+  });
+
+  app.post('/files/:id/convert', async (req, reply) => {
+    const user = await requireAuth(req, reply);
+    if (!user) return;
+
+    const { id } = req.params as { id: string };
+    const res = await pool.query(
+      `SELECT id, folder_id, name, extension, storage_key, nas_root
+       FROM files
+       WHERE id = $1
+       LIMIT 1`,
+      [id]
+    );
+    const src = res.rows[0];
+    if (!src) return reply.code(404).send({ error: 'Soubor nenalezen.' });
+
+    const ext = String(src.extension || path.extname(src.name).replace(/^\./, '')).toLowerCase();
+    if (!isSynologyOfficeExt(ext)) {
+      return reply.code(400).send({ error: 'Převod je podporován pouze pro soubory .odoc, .osheet a .oslides.' });
+    }
+
+    try {
+      const srcBuf = await readBuffer(src.storage_key);
+      const { buffer: outBuf, targetExt } = await convertSynologyOfficeFile(srcBuf, ext);
+      const baseStem = path.basename(src.name, path.extname(src.name)) || 'dokument';
+      const targetName = `${baseStem}.${targetExt}`;
+      const mimeType = getMimeTypeForNewDoc(targetExt);
+      const nasRoot = (src.nas_root as string | null) ?? (await resolveUserNasRoot(user.nasFolder));
+      const storageKey = await resolveStorageKeyForUserFile(nasRoot, src.folder_id, targetName, targetExt);
+      const finalName = path.basename(storageKey);
+      const onlyOfficeKey = crypto.randomUUID();
+
+      await saveBuffer(storageKey, outBuf);
+
+      const inserted = await pool.query(
+        `INSERT INTO files (folder_id, name, mime_type, extension, size_bytes, storage_key, version, onlyoffice_key, uploaded_by, nas_root)
+         VALUES ($1, $2, $3, $4, $5, $6, 1, $7, $8, $9)
+         RETURNING id, folder_id, name, mime_type, extension, size_bytes, version, created_at, updated_at`,
+        [
+          src.folder_id,
+          finalName,
+          mimeType,
+          targetExt,
+          outBuf.length,
+          storageKey,
+          onlyOfficeKey,
+          user.id,
+          nasRoot,
+        ]
+      );
+      const r = inserted.rows[0];
+      await pool.query(
+        `INSERT INTO file_versions (file_id, version, storage_key, size_bytes, created_by)
+         VALUES ($1, 1, $2, $3, $4)`,
+        [r.id, storageKey, outBuf.length, user.id]
+      );
+      await logAudit(user.id, 'file.convert_synology', 'file', r.id, {
+        sourceFileId: src.id,
+        sourceName: src.name,
+        targetName: r.name,
+        sourceExt: ext,
+        targetExt,
+      });
+      await enqueueDocumentIndex(r.id).catch(() => undefined);
+
+      return reply.code(201).send({
+        file: {
+          id: r.id,
+          folderId: r.folder_id,
+          name: r.name,
+          mimeType: r.mime_type,
+          extension: r.extension,
+          sizeBytes: Number(r.size_bytes),
+          version: r.version,
+          isOfficeEditable: isOfficeEditable(r.extension),
+          uploadedBy: user.fullName,
+          createdAt: new Date(r.created_at).toISOString(),
+          updatedAt: new Date(r.updated_at).toISOString(),
+        },
+      });
+    } catch (err) {
+      return reply.code(422).send({
+        error: `Nepodařilo se převést ${src.name}: ${err instanceof Error ? err.message : 'neplatný formát'}`,
+      });
+    }
   });
 
   app.get('/files/:id/download', async (req, reply) => {
