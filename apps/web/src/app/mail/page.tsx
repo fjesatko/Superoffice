@@ -166,6 +166,8 @@ export default function MailPage() {
   const [messages, setMessages] = useState<MailMessageWithTriage[]>([]);
   const [activeMessage, setActiveMessage] = useState<MailMessageDetail | null>(null);
   const [filter, setFilter] = useState<FilterMode>('all');
+  const [groupConversations, setGroupConversations] = useState(true);
+  const [expandedThreads, setExpandedThreads] = useState<Record<string, boolean>>({});
   const [layout, setLayout] = useState<LayoutMode>('vertical');
   const [density, setDensity] = useState<DensityMode>('comfortable');
   const [listWidth, setListWidth] = useState<number>(380);
@@ -348,6 +350,35 @@ export default function MailPage() {
         m.fromAddress.toLowerCase().includes(q)
     );
   }, [messages, search]);
+
+  const threadRows = useMemo(() => {
+    if (!groupConversations) {
+      return filteredMessages.map((msg) => ({
+        key: `msg-${msg.uid}`,
+        latest: msg,
+        items: [msg],
+      }));
+    }
+    const groups = new Map<string, MailMessageWithTriage[]>();
+    for (const msg of filteredMessages) {
+      const normalized = (msg.subject || '(bez předmětu)')
+        .replace(/^\s*((re|fwd?|aw|odp|sv)\s*:\s*)+/gi, '')
+        .trim()
+        .toLowerCase();
+      const key = normalized || `uid-${msg.uid}`;
+      const list = groups.get(key) ?? [];
+      list.push(msg);
+      groups.set(key, list);
+    }
+    return Array.from(groups.entries()).map(([key, items]) => {
+      const sorted = [...items].sort((a, b) => {
+        const ta = a.date ? new Date(a.date).getTime() : 0;
+        const tb = b.date ? new Date(b.date).getTime() : 0;
+        return tb - ta;
+      });
+      return { key, latest: sorted[0], items: sorted };
+    });
+  }, [filteredMessages, groupConversations]);
 
   const loadAccounts = useCallback(async () => {
     const res = await apiFetch<{ accounts: MailAccountItem[] }>('/mail/accounts');
@@ -1091,35 +1122,56 @@ export default function MailPage() {
                     </button>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-1">
-                    {(
-                      [
-                        ['all', 'Vše'],
-                        ['important', 'Důležité (AI)'],
-                        ['unseen', 'Nepřečtené'],
-                        ['flagged', 'S hvězdičkou'],
-                      ] as Array<[FilterMode, string]>
-                    ).map(([key, label]) => (
-                      <button
-                        key={key}
-                        type="button"
-                        onClick={() => setFilter(key)}
-                        className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium cursor-pointer ${
-                          filter === key
-                            ? key === 'important'
-                              ? 'bg-red-600 text-white'
-                              : 'bg-slate-900 text-white dark:bg-blue-600'
-                            : 'text-slate-600 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800'
-                        }`}
-                      >
-                        {label}
-                      </button>
-                    ))}
+                  <div className="flex flex-wrap items-center justify-between gap-1.5">
+                    <div className="flex flex-wrap items-center gap-1">
+                      {(
+                        [
+                          ['all', 'Vše'],
+                          ['important', 'Důležité (AI)'],
+                          ['unseen', 'Nepřečtené'],
+                          ['flagged', 'S hvězdičkou'],
+                        ] as Array<[FilterMode, string]>
+                      ).map(([key, label]) => (
+                        <button
+                          key={key}
+                          type="button"
+                          onClick={() => setFilter(key)}
+                          className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium cursor-pointer ${
+                            filter === key
+                              ? key === 'important'
+                                ? 'bg-red-600 text-white'
+                                : 'bg-slate-900 text-white dark:bg-blue-600'
+                              : 'text-slate-600 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800'
+                          }`}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setGroupConversations((v) => !v)}
+                      className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium border cursor-pointer transition-colors ${
+                        groupConversations
+                          ? 'border-blue-300 bg-blue-50 text-blue-700 dark:border-blue-800 dark:bg-blue-950/60 dark:text-blue-300'
+                          : 'border-slate-200 dark:border-slate-700 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800'
+                      }`}
+                      title="Seskupovat zprávy se stejným předmětem do konverzací"
+                    >
+                      Konverzace
+                    </button>
                   </div>
                 </div>
 
-                <div className="flex-1 overflow-y-auto divide-y divide-slate-100/80 dark:divide-slate-800/80">
-                  {filteredMessages.length === 0 ? (
+                {/* Column header row */}
+                <div className="grid grid-cols-[minmax(110px,30%)_1fr_auto] items-center gap-2 px-3.5 py-1.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/50 text-[10px] font-semibold uppercase tracking-wider text-slate-400 shrink-0">
+                  <span className="pl-5">Odesílatel</span>
+                  <span>Předmět</span>
+                  <span>Datum</span>
+                </div>
+
+                <div className="flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800/80">
+                  {threadRows.length === 0 ? (
                     <div className="p-10 text-center">
                       <Inbox className="h-8 w-8 mx-auto text-slate-300 dark:text-slate-600 mb-2" aria-hidden="true" />
                       <p className="text-xs font-medium text-slate-500">
@@ -1127,99 +1179,131 @@ export default function MailPage() {
                       </p>
                     </div>
                   ) : (
-                    filteredMessages.map((msg) => {
+                    threadRows.map((thread, rowIdx) => {
+                      const msg = thread.latest;
                       const selected = activeMessage?.uid === msg.uid;
-                      const av = getAvatarProps(msg.from || msg.fromAddress || '?');
+                      const hasUnread = thread.items.some((i) => !i.seen);
+                      const isExpanded = Boolean(expandedThreads[thread.key]);
+                      const hasMultiple = groupConversations && thread.items.length > 1;
+                      const isEven = rowIdx % 2 === 1;
                       return (
-                        <div
-                          key={msg.uid}
-                          onClick={() => openMessage(msg)}
-                          onDoubleClick={() => openReplyForMessage(msg)}
-                          title="Dvojklikem otevřeš okno pro odpověď"
-                          className={`group relative flex items-start gap-3 px-3.5 cursor-pointer transition-all border-l-[3px] ${
-                            density === 'compact' ? 'py-2' : 'py-3'
-                          } ${
-                            selected
-                              ? 'bg-blue-50/80 dark:bg-blue-950/40 border-l-blue-600'
-                              : !msg.seen
-                              ? 'bg-white dark:bg-slate-900 border-l-blue-400/70 hover:bg-slate-50 dark:hover:bg-slate-800/50'
-                              : 'bg-transparent border-l-transparent hover:bg-slate-50 dark:hover:bg-slate-800/40'
-                          }`}
-                        >
-                          {density === 'comfortable' && (
-                            <span
-                              className={`mt-0.5 inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-xs font-bold shadow-xs ${av.cls}`}
-                            >
-                              {av.initials}
-                            </span>
-                          )}
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="flex items-center gap-1.5 min-w-0">
-                                {!msg.seen && (
-                                  <span className="h-2 w-2 rounded-full bg-blue-600 shrink-0" aria-label="Nepřečteno" />
-                                )}
-                                <span
-                                  className={`text-[13px] truncate ${
-                                    msg.seen
-                                      ? 'font-medium text-slate-700 dark:text-slate-300'
-                                      : 'font-bold text-slate-950 dark:text-white'
-                                  }`}
-                                >
-                                  {msg.from}
-                                </span>
-                              </span>
-                              <span className="flex items-center gap-1 shrink-0">
-                                <span className={`text-[10px] ${!msg.seen ? 'font-semibold text-blue-600 dark:text-blue-400' : 'text-slate-400'}`}>
-                                  {formatSmartDate(msg.date)}
-                                </span>
-                                <button
-                                  type="button"
-                                  onClick={(e) => toggleFlag(msg, e)}
-                                  className={`p-0.5 rounded transition-opacity cursor-pointer ${
-                                    msg.flagged
-                                      ? 'opacity-100 text-amber-500'
-                                      : 'opacity-0 group-hover:opacity-100 text-slate-400 hover:text-amber-500'
-                                  }`}
-                                  title={msg.flagged ? 'Odebrat hvězdičku' : 'Označit hvězdičkou'}
-                                >
-                                  <Star
-                                    className={`h-3.5 w-3.5 ${msg.flagged ? 'fill-amber-400 text-amber-500' : ''}`}
-                                    aria-hidden="true"
-                                  />
-                                </button>
+                        <div key={thread.key}>
+                          <div
+                            onClick={() => openMessage(msg)}
+                            onDoubleClick={() => openReplyForMessage(msg)}
+                            title="Dvojklikem otevřeš okno pro odpověď"
+                            className={`group grid grid-cols-[minmax(110px,30%)_1fr_auto] items-center gap-2 px-3.5 cursor-pointer transition-colors border-l-[3px] ${
+                              density === 'compact' ? 'py-2' : 'py-2.5'
+                            } ${
+                              selected
+                                ? 'bg-blue-50/90 dark:bg-blue-950/50 border-l-blue-600'
+                                : isEven
+                                ? 'bg-slate-50/80 dark:bg-slate-800/35 border-l-transparent hover:bg-blue-50/40 dark:hover:bg-slate-800/60'
+                                : 'bg-white dark:bg-slate-900 border-l-transparent hover:bg-blue-50/40 dark:hover:bg-slate-800/60'
+                            }`}
+                          >
+                            {/* Column 1: Star + unread dot + Sender */}
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <button
+                                type="button"
+                                onClick={(e) => toggleFlag(msg, e)}
+                                className={`shrink-0 p-0.5 rounded cursor-pointer ${
+                                  msg.flagged
+                                    ? 'text-amber-500'
+                                    : 'text-slate-300 dark:text-slate-600 hover:text-amber-500'
+                                }`}
+                                title={msg.flagged ? 'Odebrat hvězdičku' : 'Označit hvězdičkou'}
+                              >
+                                <Star
+                                  className={`h-3.5 w-3.5 ${msg.flagged ? 'fill-amber-400 text-amber-500' : ''}`}
+                                  aria-hidden="true"
+                                />
+                              </button>
+                              {hasUnread && (
+                                <span className="h-2 w-2 rounded-full bg-blue-600 shrink-0" aria-label="Nepřečteno" />
+                              )}
+                              <span
+                                className={`text-xs truncate ${
+                                  hasUnread
+                                    ? 'font-bold text-slate-950 dark:text-white'
+                                    : 'font-medium text-slate-700 dark:text-slate-300'
+                                }`}
+                              >
+                                {msg.from}
                               </span>
                             </div>
 
-                            <div className="flex items-center gap-1.5 mt-0.5">
-                              <p
-                                className={`text-xs truncate flex-1 ${
-                                  msg.seen
-                                    ? 'text-slate-600 dark:text-slate-400'
-                                    : 'font-semibold text-slate-900 dark:text-slate-100'
+                            {/* Column 2: Subject + conversation count + AI badge */}
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span
+                                className={`text-xs truncate ${
+                                  hasUnread
+                                    ? 'font-semibold text-slate-900 dark:text-slate-100'
+                                    : 'text-slate-600 dark:text-slate-400'
                                 }`}
                               >
                                 {msg.subject}
-                              </p>
-                              {msg.triage && (
-                                <span
-                                  className={`shrink-0 rounded-full px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide ${
-                                    msg.triage.priority === 'high'
-                                      ? 'bg-red-100 text-red-700 dark:bg-red-950 dark:text-red-300'
-                                      : msg.triage.priority === 'low'
-                                      ? 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400'
-                                      : 'bg-blue-50 text-blue-600 dark:bg-blue-950/60 dark:text-blue-300'
-                                  }`}
+                              </span>
+                              {hasMultiple && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setExpandedThreads((prev) => ({
+                                      ...prev,
+                                      [thread.key]: !prev[thread.key],
+                                    }));
+                                  }}
+                                  className="shrink-0 rounded-full bg-slate-200/90 dark:bg-slate-700 hover:bg-blue-100 dark:hover:bg-blue-900/60 text-slate-700 dark:text-slate-200 px-1.5 py-0.5 text-[10px] font-bold leading-none cursor-pointer"
+                                  title="Rozbalit / sbalit konverzaci"
                                 >
-                                  {msg.triage.priority === 'high'
-                                    ? 'Důležité'
-                                    : msg.triage.priority === 'low'
-                                    ? 'Nízká'
-                                    : 'Běžné'}
+                                  {thread.items.length}
+                                </button>
+                              )}
+                              {msg.triage?.priority === 'high' && (
+                                <span className="shrink-0 rounded-full bg-red-100 text-red-700 dark:bg-red-950 dark:text-red-300 px-1.5 py-0.5 text-[9px] font-bold uppercase leading-none">
+                                  !
                                 </span>
                               )}
                             </div>
+
+                            {/* Column 3: Date */}
+                            <span
+                              className={`text-[11px] whitespace-nowrap tabular-nums ${
+                                hasUnread
+                                  ? 'font-semibold text-blue-600 dark:text-blue-400'
+                                  : 'text-slate-400'
+                              }`}
+                            >
+                              {formatSmartDate(msg.date)}
+                            </span>
                           </div>
+
+                          {/* Expanded conversation items */}
+                          {hasMultiple && isExpanded && (
+                            <div className="bg-slate-100/60 dark:bg-slate-950/60 border-t border-slate-200/70 dark:border-slate-800 divide-y divide-slate-200/50 dark:divide-slate-800/60">
+                              {thread.items.map((sub) => {
+                                const subSelected = activeMessage?.uid === sub.uid;
+                                return (
+                                  <div
+                                    key={sub.uid}
+                                    onClick={() => openMessage(sub)}
+                                    className={`grid grid-cols-[minmax(110px,30%)_1fr_auto] items-center gap-2 pl-9 pr-3.5 py-1.5 text-[11px] cursor-pointer ${
+                                      subSelected
+                                        ? 'bg-blue-100/70 dark:bg-blue-950/60 font-semibold'
+                                        : 'hover:bg-slate-200/50 dark:hover:bg-slate-800/50'
+                                    }`}
+                                  >
+                                    <span className="truncate text-slate-700 dark:text-slate-300">{sub.from}</span>
+                                    <span className="truncate text-slate-500">{sub.subject}</span>
+                                    <span className="text-[10px] text-slate-400 whitespace-nowrap tabular-nums">
+                                      {formatSmartDate(sub.date)}
+                                    </span>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
                         </div>
                       );
                     })
