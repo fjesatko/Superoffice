@@ -180,6 +180,7 @@ CREATE TABLE IF NOT EXISTS mail_accounts (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS idx_mail_accounts_user_id ON mail_accounts(user_id);
+ALTER TABLE mail_accounts ADD COLUMN IF NOT EXISTS signature TEXT NOT NULL DEFAULT '';
 
 -- AI třídění a shrnutí e-mailů (pro /mail i Dashboard)
 CREATE TABLE IF NOT EXISTS mail_triage (

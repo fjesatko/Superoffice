@@ -26,6 +26,7 @@ const accountSchema = z.object({
   username: z.string().min(1).max(200),
   password: z.string().min(1).max(500),
   isShared: z.boolean().default(false),
+  signature: z.string().max(4000).optional().default(''),
 });
 
 const sendMailSchema = z.object({
@@ -68,6 +69,7 @@ function mapAccount(r: Record<string, unknown>) {
     smtpSecure: r.smtp_secure,
     username: r.username,
     isShared: r.is_shared,
+    signature: typeof r.signature === 'string' ? r.signature : '',
     lastTestOk: r.last_test_ok,
     lastError: r.last_error,
     lastCheckedAt: r.last_checked_at ? new Date(String(r.last_checked_at)).toISOString() : null,
@@ -108,7 +110,7 @@ export async function mailRoutes(app: FastifyInstance): Promise<void> {
 
     const res = await pool.query(
       `SELECT id, label, email_address, imap_host, imap_port, imap_secure,
-              smtp_host, smtp_port, smtp_secure, username, is_shared,
+              smtp_host, smtp_port, smtp_secure, username, is_shared, signature,
               last_test_ok, last_error, last_checked_at, created_at
        FROM mail_accounts
        WHERE user_id = $1 OR is_shared = TRUE
@@ -135,10 +137,10 @@ export async function mailRoutes(app: FastifyInstance): Promise<void> {
     const res = await pool.query(
       `INSERT INTO mail_accounts
        (user_id, label, email_address, imap_host, imap_port, imap_secure,
-        smtp_host, smtp_port, smtp_secure, username, password_enc, is_shared)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+        smtp_host, smtp_port, smtp_secure, username, password_enc, is_shared, signature)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
        RETURNING id, label, email_address, imap_host, imap_port, imap_secure,
-                 smtp_host, smtp_port, smtp_secure, username, is_shared,
+                 smtp_host, smtp_port, smtp_secure, username, is_shared, signature,
                  last_test_ok, last_error, last_checked_at, created_at`,
       [
         user.id,
@@ -153,6 +155,7 @@ export async function mailRoutes(app: FastifyInstance): Promise<void> {
         d.username.trim(),
         passwordEnc,
         isShared,
+        d.signature ?? '',
       ]
     );
 
@@ -181,6 +184,28 @@ export async function mailRoutes(app: FastifyInstance): Promise<void> {
       emailAddress: deleted.rows[0].email_address,
     });
     return reply.send({ ok: true });
+  });
+
+  app.patch('/mail/accounts/:id/signature', async (req, reply) => {
+    const user = await requireAuth(req, reply);
+    if (!user) return;
+    const { id } = req.params as { id: string };
+    const parsed = z.object({ signature: z.string().max(4000) }).safeParse(req.body);
+    if (!parsed.success) {
+      return reply.code(400).send({ error: 'Neplatný podpis (max. 4000 znaků).' });
+    }
+    const updated = await pool.query(
+      `UPDATE mail_accounts
+       SET signature = $1
+       WHERE id = $2 AND (user_id = $3 OR is_shared = TRUE)
+       RETURNING id`,
+      [parsed.data.signature, id, user.id]
+    );
+    if (!updated.rowCount) {
+      return reply.code(404).send({ error: 'E-mailový účet nenalezen.' });
+    }
+    await logAudit(user.id, 'mail.account.signature.update', 'mail_account', id, {});
+    return reply.send({ ok: true, signature: parsed.data.signature });
   });
 
   app.post('/mail/accounts/:id/test', async (req, reply) => {

@@ -3,6 +3,7 @@
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import type {
+  AuthUser,
   FileItem,
   FolderItem,
   MailAccountItem,
@@ -280,6 +281,8 @@ export default function MailPage() {
   const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
 
   // New account form
+  const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
+  const [sigDrafts, setSigDrafts] = useState<Record<string, string>>({});
   const [accForm, setAccForm] = useState({
     label: '',
     emailAddress: '',
@@ -292,7 +295,43 @@ export default function MailPage() {
     username: '',
     password: '',
     isShared: false,
+    signature: '',
   });
+
+  useEffect(() => {
+    apiFetch<{ user: AuthUser }>('/auth/me').then((r) => setCurrentUser(r.user)).catch(() => undefined);
+  }, []);
+
+  const DEFAULT_SIGNATURE_TEMPLATE = 'S pozdravem,\n{{name}}\n{{role}}\n{{email}}';
+
+  function resolveSignatureHtml(account?: MailAccountItem | null): string {
+    const raw = (account?.signature ?? '').trim();
+    if (!raw) return '';
+    const filled = raw
+      .replace(/\{\{\s*name\s*\}\}/gi, currentUser?.fullName ?? '')
+      .replace(/\{\{\s*email\s*\}\}/gi, currentUser?.email ?? account?.emailAddress ?? '')
+      .replace(/\{\{\s*role\s*\}\}/gi, currentUser?.roleName ?? currentUser?.role ?? '');
+    const safeLines = escapeHtml(filled).replace(/\n/g, '<br/>');
+    return `<p><br></p><div style="color:#475569;font-size:13px;border-top:1px solid #e2e8f0;padding-top:8px;margin-top:8px">${safeLines}</div>`;
+  }
+
+  async function handleSaveSignature(accountId: string) {
+    setBusy(true);
+    setStatus(null);
+    try {
+      const signature = sigDrafts[accountId] ?? '';
+      await apiFetch(`/mail/accounts/${accountId}/signature`, {
+        method: 'PATCH',
+        body: JSON.stringify({ signature }),
+      });
+      setAccounts((prev) => prev.map((a) => (a.id === accountId ? { ...a, signature } : a)));
+      setStatus({ kind: 'ok', text: 'Podpis e-mailu byl uložen.' });
+    } catch (err) {
+      setStatus({ kind: 'err', text: err instanceof Error ? err.message : 'Uložení podpisu selhalo.' });
+    } finally {
+      setBusy(false);
+    }
+  }
 
   const selectedAccount = useMemo(
     () => accounts.find((a) => a.id === selectedAccountId) ?? null,
@@ -313,6 +352,9 @@ export default function MailPage() {
   const loadAccounts = useCallback(async () => {
     const res = await apiFetch<{ accounts: MailAccountItem[] }>('/mail/accounts');
     setAccounts(res.accounts);
+    const nextDrafts: Record<string, string> = {};
+    for (const a of res.accounts) nextDrafts[a.id] = a.signature ?? '';
+    setSigDrafts(nextDrafts);
     if (!selectedAccountId && res.accounts.length > 0) {
       setSelectedAccountId(res.accounts[0].id);
     }
@@ -482,6 +524,8 @@ export default function MailPage() {
     setShowBcc(false);
     setBcc('');
 
+    const sigHtml = resolveSignatureHtml(selectedAccount);
+
     if (mode === 'new' || !source) {
       setTo('');
       setCc('');
@@ -491,7 +535,7 @@ export default function MailPage() {
       setReferences([]);
       composerDialogRef.current?.showModal();
       setTimeout(() => {
-        if (editorRef.current) editorRef.current.innerHTML = '<p><br></p>';
+        if (editorRef.current) editorRef.current.innerHTML = `<p><br></p>${sigHtml}`;
       }, 0);
       return;
     }
@@ -522,7 +566,7 @@ export default function MailPage() {
       composerDialogRef.current?.showModal();
       setTimeout(() => {
         if (editorRef.current) {
-          editorRef.current.innerHTML = `<p><br></p><blockquote style="border-left:3px solid #cbd5e1;margin:12px 0;padding-left:12px;color:#475569"><p style="font-size:12px;margin:0 0 6px">${quotedMeta}</p>${quotedBody}</blockquote>`;
+          editorRef.current.innerHTML = `<p><br></p>${sigHtml}<blockquote style="border-left:3px solid #cbd5e1;margin:12px 0;padding-left:12px;color:#475569"><p style="font-size:12px;margin:0 0 6px">${quotedMeta}</p>${quotedBody}</blockquote>`;
           editorRef.current.focus();
         }
       }, 0);
@@ -634,6 +678,7 @@ export default function MailPage() {
         username: '',
         password: '',
         isShared: false,
+        signature: '',
       });
       await loadAccounts();
       setSelectedAccountId(res.account.id);
@@ -1665,31 +1710,69 @@ export default function MailPage() {
             {accounts.map((acc) => (
               <div
                 key={acc.id}
-                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 dark:border-slate-800 p-3 text-xs"
+                className="rounded-xl border border-slate-200 dark:border-slate-800 p-3 text-xs space-y-2.5"
               >
-                <div className="min-w-0">
-                  <p className="font-semibold text-sm">{acc.label}</p>
-                  <p className="text-slate-500">
-                    {acc.emailAddress} · IMAP {acc.imapHost}:{acc.imapPort} · SMTP {acc.smtpHost}:{acc.smtpPort}
-                  </p>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="font-semibold text-sm">{acc.label}</p>
+                    <p className="text-slate-500">
+                      {acc.emailAddress} · IMAP {acc.imapHost}:{acc.imapPort} · SMTP {acc.smtpHost}:{acc.smtpPort}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => handleTestAccount(acc.id)}
+                      className="inline-flex items-center gap-1 rounded-md border border-slate-300 dark:border-slate-700 px-2 py-1 font-medium hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                    >
+                      <PlugZap className="h-3.5 w-3.5 text-blue-600" />
+                      Test
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteAccount(acc.id)}
+                      className="p-1.5 rounded-md text-red-500 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
                 </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => handleTestAccount(acc.id)}
-                    className="inline-flex items-center gap-1 rounded-md border border-slate-300 dark:border-slate-700 px-2 py-1 font-medium hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-                  >
-                    <PlugZap className="h-3.5 w-3.5 text-blue-600" />
-                    Test
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleDeleteAccount(acc.id)}
-                    className="p-1.5 rounded-md text-red-500 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
+                <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="font-semibold text-slate-600 dark:text-slate-300">
+                      Podpis (proměnné: {'{{name}}'}, {'{{role}}'}, {'{{email}}'})
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSigDrafts((prev) => ({
+                          ...prev,
+                          [acc.id]: DEFAULT_SIGNATURE_TEMPLATE,
+                        }))
+                      }
+                      className="text-[11px] font-medium text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+                    >
+                      Vložit údaje z profilu
+                    </button>
+                  </div>
+                  <textarea
+                    rows={3}
+                    value={sigDrafts[acc.id] ?? acc.signature ?? ''}
+                    onChange={(e) => setSigDrafts((prev) => ({ ...prev, [acc.id]: e.target.value }))}
+                    placeholder={'S pozdravem,\n{{name}}\n{{role}}\n{{email}}'}
+                    className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-1.5 text-xs"
+                  />
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => handleSaveSignature(acc.id)}
+                      className="rounded-lg bg-slate-900 dark:bg-blue-600 hover:bg-slate-800 dark:hover:bg-blue-700 text-white px-3 py-1 text-[11px] font-medium cursor-pointer"
+                    >
+                      Uložit podpis
+                    </button>
+                  </div>
                 </div>
               </div>
             ))}
@@ -1764,6 +1847,27 @@ export default function MailPage() {
               value={accForm.password}
               onChange={(e) => setAccForm({ ...accForm, password: e.target.value })}
               className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2"
+            />
+          </div>
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                Podpis e-mailu (volitelný)
+              </label>
+              <button
+                type="button"
+                onClick={() => setAccForm({ ...accForm, signature: DEFAULT_SIGNATURE_TEMPLATE })}
+                className="text-[11px] font-medium text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+              >
+                Vložit údaje z profilu
+              </button>
+            </div>
+            <textarea
+              rows={3}
+              value={accForm.signature}
+              onChange={(e) => setAccForm({ ...accForm, signature: e.target.value })}
+              placeholder={'S pozdravem,\n{{name}}\n{{role}}\n{{email}}'}
+              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs"
             />
           </div>
           <div className="flex items-center justify-between pt-2">

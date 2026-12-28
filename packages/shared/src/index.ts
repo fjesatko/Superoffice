@@ -125,6 +125,7 @@ export interface MailAccountItem {
   smtpSecure: boolean;
   username: string;
   isShared: boolean;
+  signature?: string;
   lastTestOk: boolean | null;
   lastError: string | null;
   lastCheckedAt: string | null;
