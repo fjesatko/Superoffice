@@ -103,7 +103,53 @@ function extractAddresses(addr: unknown): string[] {
   return out;
 }
 
+const unreadCountCache = new Map<string, { count: number; perAccount: Record<string, number>; ts: number }>();
+const UNREAD_CACHE_TTL_MS = 60_000;
+
 export async function mailRoutes(app: FastifyInstance): Promise<void> {
+  app.get('/mail/unread-count', async (req, reply) => {
+    const user = await requireAuth(req, reply);
+    if (!user) return;
+
+    const cached = unreadCountCache.get(user.id);
+    if (cached && Date.now() - cached.ts < UNREAD_CACHE_TTL_MS) {
+      return reply.send({ unreadCount: cached.count, perAccount: cached.perAccount, cached: true });
+    }
+
+    const res = await pool.query(
+      `SELECT id, imap_host, imap_port, imap_secure, username, password_enc
+       FROM mail_accounts
+       WHERE user_id = $1 OR is_shared = TRUE`,
+      [user.id]
+    );
+
+    const perAccount: Record<string, number> = {};
+    let total = 0;
+
+    await Promise.all(
+      res.rows.map(async (acc) => {
+        const client = createImapClient(acc, decryptSecret(acc.password_enc));
+        try {
+          await client.connect();
+          const st = await client.status('INBOX', { unseen: true });
+          const unseen = Number(st.unseen ?? 0);
+          perAccount[String(acc.id)] = unseen;
+          total += unseen;
+          await client.logout();
+        } catch {
+          perAccount[String(acc.id)] = 0;
+          try {
+            client.close();
+          } catch {
+            // ignore
+          }
+        }
+      })
+    );
+
+    unreadCountCache.set(user.id, { count: total, perAccount, ts: Date.now() });
+    return reply.send({ unreadCount: total, perAccount, cached: false });
+  });
   app.get('/mail/accounts', async (req, reply) => {
     const user = await requireAuth(req, reply);
     if (!user) return;
@@ -511,8 +557,7 @@ export async function mailRoutes(app: FastifyInstance): Promise<void> {
       try {
         const total = client.mailbox ? client.mailbox.exists : 0;
         if (total > 0) {
-          const start = Math.max(1, total - 49);
-          for await (const msg of client.fetch(`${start}:*`, { envelope: true, flags: true, uid: true })) {
+          for await (const msg of client.fetch('1:*', { envelope: true, flags: true, uid: true })) {
             const seen = msg.flags?.has('\\Seen') ?? false;
             const flagged = msg.flags?.has('\\Flagged') ?? false;
             if (filter === 'unseen' && seen) continue;
@@ -566,7 +611,7 @@ export async function mailRoutes(app: FastifyInstance): Promise<void> {
           return true;
         });
 
-      return reply.send({ messages: enriched });
+      return reply.send({ messages: enriched, total: enriched.length });
     } catch (err) {
       return reply.code(502).send({
         error: `Nepodařilo se načíst schránku: ${err instanceof Error ? err.message : 'chyba IMAP'}`,
@@ -823,6 +868,7 @@ export async function mailRoutes(app: FastifyInstance): Promise<void> {
       } finally {
         lock.release();
       }
+      unreadCountCache.delete(user.id);
       return reply.send({ ok: true });
     } finally {
       await client.logout().catch(() => undefined);
@@ -852,6 +898,7 @@ export async function mailRoutes(app: FastifyInstance): Promise<void> {
       } finally {
         lock.release();
       }
+      unreadCountCache.delete(user.id);
       await logAudit(user.id, 'mail.delete', 'mail_account', id, { folder, uid });
       return reply.send({ ok: true });
     } finally {
@@ -884,7 +931,7 @@ export async function mailRoutes(app: FastifyInstance): Promise<void> {
         connectionTimeout: 12000,
       });
 
-      const info = await transporter.sendMail({
+      const mailOptions = {
         from: acc.email_address,
         to: parsed.data.to,
         cc: parsed.data.cc || undefined,
@@ -899,14 +946,74 @@ export async function mailRoutes(app: FastifyInstance): Promise<void> {
           contentType: att.contentType,
           content: Buffer.from(att.contentBase64, 'base64'),
         })),
-      });
+      };
+
+      const info = await transporter.sendMail(mailOptions);
+
+      // Save a copy of the sent message to the IMAP Sent folder on the server
+      let savedToSent = false;
+      let sentFolder: string | null = null;
+      let sentSaveError: string | null = null;
+      const imapClient = createImapClient(acc, password);
+      try {
+        const rawBuilder = nodemailer.createTransport({ streamTransport: true, buffer: true });
+        const rawResult = await rawBuilder.sendMail({
+          ...mailOptions,
+          messageId: info.messageId || undefined,
+          date: new Date(),
+        });
+        const rawMessage = rawResult.message as Buffer;
+
+        await imapClient.connect();
+        const boxes = await imapClient.list();
+        const sentNames = new Set([
+          'sent',
+          'sent items',
+          'sent messages',
+          'odeslaná pošta',
+          'odeslana posta',
+          'odeslane',
+          'odeslané',
+          'inbox.sent',
+        ]);
+        const found =
+          boxes.find((b) => b.specialUse === '\\Sent') ??
+          boxes.find((b) => sentNames.has(b.path.toLowerCase()) || sentNames.has(b.name.toLowerCase()));
+
+        let targetSentPath = found?.path ?? 'Sent';
+        if (!found) {
+          try {
+            await imapClient.mailboxCreate(targetSentPath);
+          } catch {
+            // Folder may already exist or server uses a namespace prefix
+            targetSentPath = 'INBOX.Sent';
+            await imapClient.mailboxCreate(targetSentPath).catch(() => undefined);
+          }
+        }
+
+        await imapClient.append(targetSentPath, rawMessage, ['\\Seen'], new Date());
+        savedToSent = true;
+        sentFolder = targetSentPath;
+      } catch (imapErr) {
+        sentSaveError = imapErr instanceof Error ? imapErr.message : 'chyba ukládání do Odeslané';
+      } finally {
+        await imapClient.logout().catch(() => {
+          try {
+            imapClient.close();
+          } catch {
+            // ignore
+          }
+        });
+      }
 
       await logAudit(user.id, 'mail.send', 'mail_account', id, {
         to: parsed.data.to,
         subject: parsed.data.subject,
         attachmentsCount: parsed.data.attachments?.length ?? 0,
+        savedToSent,
+        sentFolder,
       });
-      return reply.send({ ok: true, messageId: info.messageId });
+      return reply.send({ ok: true, messageId: info.messageId, savedToSent, sentFolder, sentSaveError });
     } catch (err) {
       return reply.code(502).send({
         error: `E-mail se nepodařilo odeslat: ${err instanceof Error ? err.message : 'chyba SMTP'}`,

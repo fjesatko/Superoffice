@@ -87,11 +87,29 @@ export async function filesRoutes(app: FastifyInstance): Promise<void> {
     const user = await requireAuth(req, reply);
     if (!user) return;
 
+    const nasRoot = await resolveUserNasRoot(user.nasFolder);
+
     const [foldersRes, filesRes, sharesRes, sizeRes] = await Promise.all([
-      pool.query(`SELECT COUNT(*)::int AS count FROM folders`),
-      pool.query(`SELECT COUNT(*)::int AS count FROM files`),
-      pool.query(`SELECT COUNT(*)::int AS count FROM share_links WHERE expires_at IS NULL OR expires_at > NOW()`),
-      pool.query(`SELECT COALESCE(SUM(size_bytes), 0)::bigint AS total FROM files`),
+      pool.query(
+        `SELECT COUNT(*)::int AS count FROM folders WHERE nas_root IS NOT DISTINCT FROM $1`,
+        [nasRoot]
+      ),
+      pool.query(
+        `SELECT COUNT(*)::int AS count FROM files WHERE nas_root IS NOT DISTINCT FROM $1`,
+        [nasRoot]
+      ),
+      pool.query(
+        `SELECT COUNT(*)::int AS count
+         FROM share_links sl
+         JOIN files f ON f.id = sl.file_id
+         WHERE (sl.expires_at IS NULL OR sl.expires_at > NOW())
+           AND f.nas_root IS NOT DISTINCT FROM $1`,
+        [nasRoot]
+      ),
+      pool.query(
+        `SELECT COALESCE(SUM(size_bytes), 0)::bigint AS total FROM files WHERE nas_root IS NOT DISTINCT FROM $1`,
+        [nasRoot]
+      ),
     ]);
 
     return reply.send({
@@ -416,8 +434,10 @@ export async function filesRoutes(app: FastifyInstance): Promise<void> {
     const buf = await readBuffer(file.storage_key);
     await logAudit(user.id, 'file.download', 'file', id, { name: file.name });
 
+    const { inline } = req.query as { inline?: string };
+    const disposition = inline === '1' || inline === 'true' ? 'inline' : 'attachment';
     reply.header('Content-Type', file.mime_type);
-    reply.header('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(file.name)}`);
+    reply.header('Content-Disposition', `${disposition}; filename*=UTF-8''${encodeURIComponent(file.name)}`);
     return reply.send(buf);
   });
 

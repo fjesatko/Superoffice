@@ -112,6 +112,8 @@ export default function DashboardPage() {
   const [overview, setOverview] = useState<Overview | null>(null);
   const [triage, setTriage] = useState<TriageSummary | null>(null);
   const [tasksSummary, setTasksSummary] = useState<TasksSummary | null>(null);
+  const [launcherBadges, setLauncherBadges] = useState<Record<string, number>>({});
+  const [mailUnreadCount, setMailUnreadCount] = useState<number | null>(null);
   const [announcements, setAnnouncements] = useState<Announcement[]>([]);
   const [annForm, setAnnForm] = useState({
     title: '',
@@ -137,6 +139,32 @@ export default function DashboardPage() {
       .then((r) => setAnnouncements(r.announcements))
       .catch(() => undefined);
   }, []);
+
+  useEffect(() => {
+    if (homeMode !== 'launcher') return;
+    let active = true;
+
+    const loadBadges = () => {
+      apiFetch<{ badges: Record<string, number> }>('/notifications/badges')
+        .then((r) => {
+          if (active && r.badges) setLauncherBadges(r.badges);
+        })
+        .catch(() => undefined);
+
+      apiFetch<{ unreadCount: number }>('/mail/unread-count')
+        .then((r) => {
+          if (active && typeof r.unreadCount === 'number') setMailUnreadCount(r.unreadCount);
+        })
+        .catch(() => undefined);
+    };
+
+    loadBadges();
+    const timer = window.setInterval(loadBadges, 60_000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [homeMode]);
 
   function switchHomeMode(next: HomeMode) {
     setHomeMode(next);
@@ -259,16 +287,40 @@ export default function DashboardPage() {
         <section className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-4 gap-4 sm:gap-5 pb-8">
           {visibleLauncherApps.map((app) => {
             const Icon = app.icon;
+            const badgeCount =
+              app.href === '/mail'
+                ? (mailUnreadCount ?? launcherBadges['/mail'] ?? 0)
+                : (launcherBadges[app.href] ?? 0);
+            const badgeLabel = badgeCount > 99 ? '99+' : String(badgeCount);
+            const badgeTitle =
+              app.href === '/mail'
+                ? `${badgeCount} nepřečtených e-mailů`
+                : app.href === '/tasks'
+                ? `${badgeCount} otevřených úkolů / nových akcí`
+                : app.href === '/calendar'
+                ? `${badgeCount} dnešních událostí / upozornění`
+                : `${badgeCount} nových akcí`;
             return (
               <Link
                 key={app.href}
                 href={app.href}
-                className="group flex flex-col items-center justify-center text-center rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 sm:p-8 shadow-xs hover:shadow-md hover:border-blue-400 dark:hover:border-blue-600 hover:-translate-y-0.5 transition-all"
+                className="group relative flex flex-col items-center justify-center text-center rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 sm:p-8 shadow-xs hover:shadow-md hover:border-blue-400 dark:hover:border-blue-600 hover:-translate-y-0.5 transition-all"
               >
-                <span
-                  className={`inline-flex h-16 w-16 sm:h-20 sm:w-20 items-center justify-center rounded-2xl shadow-sm mb-4 transition-transform group-hover:scale-105 ${app.color}`}
-                >
-                  <Icon className="h-8 w-8 sm:h-10 sm:w-10" aria-hidden="true" />
+                <span className="relative mb-4 inline-flex">
+                  <span
+                    className={`inline-flex h-16 w-16 sm:h-20 sm:w-20 items-center justify-center rounded-2xl shadow-sm transition-transform group-hover:scale-105 ${app.color}`}
+                  >
+                    <Icon className="h-8 w-8 sm:h-10 sm:w-10" aria-hidden="true" />
+                  </span>
+                  {badgeCount > 0 && (
+                    <span
+                      title={badgeTitle}
+                      aria-label={badgeTitle}
+                      className="absolute -top-2 -right-2 inline-flex min-w-[1.6rem] h-[1.6rem] items-center justify-center rounded-full bg-red-600 px-1.5 text-xs font-bold leading-none text-white shadow-md ring-2 ring-white dark:ring-slate-900"
+                    >
+                      {badgeLabel}
+                    </span>
+                  )}
                 </span>
                 <span className="text-base sm:text-lg font-semibold text-slate-900 dark:text-slate-100">
                   {t(app.labelKey)}

@@ -192,7 +192,7 @@ export default function MailPage() {
       if (savedDensity === 'comfortable' || savedDensity === 'compact') {
         setDensity(savedDensity);
       }
-      if (Number.isFinite(savedW) && savedW >= 260 && savedW <= 760) setListWidth(savedW);
+      if (Number.isFinite(savedW) && savedW >= 180 && savedW <= 5000) setListWidth(savedW);
       if (Number.isFinite(savedH) && savedH >= 18 && savedH <= 75) setListHeightPct(savedH);
     } catch {
       // ignore storage errors
@@ -207,7 +207,8 @@ export default function MailPage() {
       if (!container) return;
       const rect = container.getBoundingClientRect();
       if (layout === 'vertical') {
-        const nextW = Math.round(Math.min(760, Math.max(260, e.clientX - rect.left)));
+        const maxW = Math.max(180, Math.floor(rect.width - 120));
+        const nextW = Math.round(Math.min(maxW, Math.max(180, e.clientX - rect.left)));
         setListWidth(nextW);
         try {
           localStorage.setItem('superoffice.mail.listWidth', String(nextW));
@@ -304,15 +305,18 @@ export default function MailPage() {
     apiFetch<{ user: AuthUser }>('/auth/me').then((r) => setCurrentUser(r.user)).catch(() => undefined);
   }, []);
 
-  const DEFAULT_SIGNATURE_TEMPLATE = 'S pozdravem,\n{{name}}\n{{role}}\n{{email}}';
+  const DEFAULT_SIGNATURE_TEMPLATE = 'S pozdravem,\n{{name}}\n{{email}}';
 
   function resolveSignatureHtml(account?: MailAccountItem | null): string {
     const raw = (account?.signature ?? '').trim();
     if (!raw) return '';
     const filled = raw
+      .replace(/^[ \t]*\{\{\s*role\s*\}\}[ \t]*\r?\n?/gim, '')
+      .replace(/\{\{\s*role\s*\}\}/gi, '')
       .replace(/\{\{\s*name\s*\}\}/gi, currentUser?.fullName ?? '')
       .replace(/\{\{\s*email\s*\}\}/gi, currentUser?.email ?? account?.emailAddress ?? '')
-      .replace(/\{\{\s*role\s*\}\}/gi, currentUser?.roleName ?? currentUser?.role ?? '');
+      .trim();
+    if (!filled) return '';
     const safeLines = escapeHtml(filled).replace(/\n/g, '<br/>');
     return `<p><br></p><div style="color:#475569;font-size:13px;border-top:1px solid #e2e8f0;padding-top:8px;margin-top:8px">${safeLines}</div>`;
   }
@@ -1090,7 +1094,7 @@ export default function MailPage() {
               <section
                 style={
                   layout === 'vertical'
-                    ? { width: `${listWidth}px`, maxWidth: '100%' }
+                    ? { width: `${listWidth}px`, maxWidth: 'calc(100% - 120px)' }
                     : layout === 'horizontal'
                     ? { height: `${listHeightPct}%` }
                     : undefined
@@ -1825,7 +1829,7 @@ export default function MailPage() {
                 <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-1.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <label className="font-semibold text-slate-600 dark:text-slate-300">
-                      Podpis (proměnné: {'{{name}}'}, {'{{role}}'}, {'{{email}}'})
+                      Podpis (proměnné: {'{{name}}'}, {'{{email}}'})
                     </label>
                     <button
                       type="button"
@@ -1844,7 +1848,7 @@ export default function MailPage() {
                     rows={3}
                     value={sigDrafts[acc.id] ?? acc.signature ?? ''}
                     onChange={(e) => setSigDrafts((prev) => ({ ...prev, [acc.id]: e.target.value }))}
-                    placeholder={'S pozdravem,\n{{name}}\n{{role}}\n{{email}}'}
+                    placeholder={'S pozdravem,\n{{name}}\n{{email}}'}
                     className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-1.5 text-xs"
                   />
                   <div className="flex justify-end">
@@ -1950,7 +1954,7 @@ export default function MailPage() {
               rows={3}
               value={accForm.signature}
               onChange={(e) => setAccForm({ ...accForm, signature: e.target.value })}
-              placeholder={'S pozdravem,\n{{name}}\n{{role}}\n{{email}}'}
+              placeholder={'S pozdravem,\n{{name}}\n{{email}}'}
               className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs"
             />
           </div>

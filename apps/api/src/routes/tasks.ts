@@ -123,7 +123,11 @@ export async function tasksRoutes(app: FastifyInstance) {
     const user = await requireAuth(req, reply);
     if (!user) return;
     const countsRes = await pool.query<{ status: string; cnt: string }>(
-      'SELECT status, COUNT(*)::text AS cnt FROM tasks GROUP BY status'
+      `SELECT status, COUNT(*)::text AS cnt
+       FROM tasks
+       WHERE assignee_id = $1 OR created_by = $1
+       GROUP BY status`,
+      [user.id]
     );
     const counts: Record<'todo' | 'in_progress' | 'review' | 'done', number> = {
       todo: 0,
@@ -143,14 +147,19 @@ export async function tasksRoutes(app: FastifyInstance) {
        LEFT JOIN users u ON u.id = t.assignee_id
        LEFT JOIN contacts c ON c.id = t.contact_id
        WHERE t.status <> 'done'
+         AND (t.assignee_id = $1 OR t.created_by = $1)
        ORDER BY
          CASE t.priority WHEN 'urgent' THEN 1 WHEN 'high' THEN 2 WHEN 'normal' THEN 3 ELSE 4 END ASC,
          t.due_date ASC NULLS LAST,
          t.created_at DESC
-       LIMIT 6`
+       LIMIT 6`,
+      [user.id]
     );
 
-    const contactsCountRes = await pool.query<{ cnt: string }>('SELECT COUNT(*)::text AS cnt FROM contacts');
+    const contactsCountRes = await pool.query<{ cnt: string }>(
+      'SELECT COUNT(*)::text AS cnt FROM contacts WHERE owner_id = $1',
+      [user.id]
+    );
 
     return {
       counts,

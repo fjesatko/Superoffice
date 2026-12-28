@@ -21,6 +21,7 @@ import {
   FileVideo,
   FileAudio,
   Download,
+  Printer,
   Share2,
   Trash2,
   ExternalLink,
@@ -397,6 +398,78 @@ export default function FilesPage() {
     }
   }
 
+  async function handlePrint(file: FileItem) {
+    const ext = (file.extension || file.name.split('.').pop() || '').toLowerCase();
+    const isImage = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg'].includes(ext) || file.mimeType.startsWith('image/');
+    const isBrowserPrintable =
+      isImage ||
+      ext === 'pdf' ||
+      file.mimeType === 'application/pdf' ||
+      ['txt', 'csv', 'log', 'json', 'xml', 'md', 'html'].includes(ext) ||
+      file.mimeType.startsWith('text/');
+
+    if (file.isOfficeEditable && ext !== 'pdf' && ext !== 'txt') {
+      window.open(`/editor/${file.id}`, '_blank', 'noopener,noreferrer');
+      return;
+    }
+
+    if (!isBrowserPrintable) {
+      window.open(`${API_URL}/files/${file.id}/download?inline=1`, '_blank', 'noopener,noreferrer');
+      return;
+    }
+
+    try {
+      const res = await fetch(`${API_URL}/files/${file.id}/download?inline=1`, {
+        credentials: 'include',
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const blob = await res.blob();
+      const blobUrl = URL.createObjectURL(blob);
+
+      if (isImage) {
+        const win = window.open('', '_blank', 'noopener,noreferrer');
+        if (!win) {
+          URL.revokeObjectURL(blobUrl);
+          window.open(`${API_URL}/files/${file.id}/download?inline=1`, '_blank', 'noopener,noreferrer');
+          return;
+        }
+        win.document.write(
+          `<!doctype html><html><head><title>${file.name.replace(/</g, '&lt;')}</title>` +
+            `<style>body{margin:0;display:flex;align-items:center;justify-content:center;min-height:100vh}` +
+            `img{max-width:100%;max-height:100vh;object-fit:contain}@media print{body{margin:0}}</style>` +
+            `</head><body><img src="${blobUrl}" onload="window.focus();window.print();" /></body></html>`
+        );
+        win.document.close();
+        setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
+        return;
+      }
+
+      const iframe = document.createElement('iframe');
+      iframe.style.position = 'fixed';
+      iframe.style.right = '0';
+      iframe.style.bottom = '0';
+      iframe.style.width = '0';
+      iframe.style.height = '0';
+      iframe.style.border = '0';
+      iframe.src = blobUrl;
+      iframe.onload = () => {
+        try {
+          iframe.contentWindow?.focus();
+          iframe.contentWindow?.print();
+        } catch {
+          window.open(blobUrl, '_blank', 'noopener,noreferrer');
+        }
+        setTimeout(() => {
+          iframe.remove();
+          URL.revokeObjectURL(blobUrl);
+        }, 60_000);
+      };
+      document.body.appendChild(iframe);
+    } catch {
+      window.open(`${API_URL}/files/${file.id}/download?inline=1`, '_blank', 'noopener,noreferrer');
+    }
+  }
+
   return (
     <AppShell fullWidth>
       <header className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 mb-5">
@@ -637,6 +710,15 @@ export default function FilesPage() {
                           Upravit
                         </Link>
                       )}
+                      <button
+                        type="button"
+                        onClick={() => handlePrint(file)}
+                        className="p-1.5 rounded-md text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                        title="Tisknout"
+                        aria-label={`Tisknout ${file.name}`}
+                      >
+                        <Printer className="h-4 w-4" aria-hidden="true" />
+                      </button>
                       <a
                         href={`${API_URL}/files/${file.id}/download`}
                         className="p-1.5 rounded-md text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
