@@ -44,6 +44,29 @@ Self-hosted business office portal designed to run on **Synology NAS**, **Linux 
 
 ---
 
+## Default Credentials
+
+When no custom `.env` file is provided, the stack starts with the following default administrator login (defined in `docker-compose.yml`):
+
+| Field | Value |
+| --- | --- |
+| **Portal URL (local)** | `http://localhost:6700` |
+| **Portal URL (Synology NAS)** | `http://<SYNOLOGY-IP>:6700` |
+| **Email** | `admin@firma.cz` |
+| **Password** | `change_me_admin_password` |
+
+Default internal database credentials (container network `superoffice_net` only):
+
+| Field | Value |
+| --- | --- |
+| **Database** | `superoffice` |
+| **User** | `superoffice` |
+| **Password** | `change_me_postgres_password` |
+
+> **Security notice:** Change all default passwords and secrets in `.env` (and update the admin password) immediately after first login.
+
+---
+
 ## Installation on Synology NAS
 
 1. **Copy the project** to `/volume1/docker/superoffice`.
