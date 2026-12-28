@@ -1,7 +1,19 @@
-export const API_URL = (process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:6701').replace(/\/$/, '');
+function resolveApiUrl(): string {
+  const envUrl = (process.env.NEXT_PUBLIC_API_URL ?? '').replace(/\/$/, '');
+  if (typeof window !== 'undefined') {
+    const isEnvLocal = !envUrl || /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(envUrl);
+    const isBrowserLocal = /^(localhost|127\.0\.0\.1)$/i.test(window.location.hostname);
+    if (isEnvLocal && !isBrowserLocal) {
+      return `${window.location.protocol}//${window.location.hostname}:6701`;
+    }
+  }
+  return envUrl || 'http://localhost:6701';
+}
+
+export const API_URL = resolveApiUrl();
 
 export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const res = await fetch(`${API_URL}${path}`, {
+  const res = await fetch(`${resolveApiUrl()}${path}`, {
     ...init,
     credentials: 'include',
     headers: {

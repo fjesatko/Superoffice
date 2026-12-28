@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import type { FastifyInstance } from 'fastify';
@@ -7,8 +8,51 @@ import { hashPassword, requireAuth } from '../lib/auth.js';
 import { isOfficeEditable } from '../lib/onlyoffice.js';
 import { createBlankDocumentBuffer, getMimeTypeForNewDoc } from '../lib/officeTemplates.js';
 import { enqueueDocumentIndex } from '../lib/queue.js';
-import { deleteStoredFile, generateStorageKey, readBuffer, saveBuffer } from '../lib/storage.js';
+import { deleteStoredFile, generateStorageKey, readBuffer, resolveSafeStoragePath, saveBuffer } from '../lib/storage.js';
 import { createNotification } from '../lib/notifications.js';
+import { maybeTriggerNasSync } from '../lib/nasSync.js';
+
+async function buildFolderRelativePath(folderId: string | null): Promise<string[]> {
+  const parts: string[] = [];
+  let currentId = folderId;
+  let guard = 0;
+  while (currentId && guard < 12) {
+    const res = await pool.query(`SELECT name, parent_id FROM folders WHERE id = $1 LIMIT 1`, [currentId]);
+    const row = res.rows[0];
+    if (!row) break;
+    parts.unshift(String(row.name));
+    currentId = (row.parent_id as string | null) ?? null;
+    guard++;
+  }
+  return parts;
+}
+
+async function resolveStorageKeyForUserFile(
+  nasRoot: string | null,
+  folderId: string | null,
+  fileName: string,
+  extension: string
+): Promise<string> {
+  if (!nasRoot) return generateStorageKey(extension);
+  const subParts = await buildFolderRelativePath(folderId);
+  const baseDir = [nasRoot, ...subParts].join('/');
+  const cleanName = path.basename(fileName);
+  const ext = path.extname(cleanName);
+  const stem = cleanName.slice(0, cleanName.length - ext.length) || 'soubor';
+
+  let candidate = `${baseDir}/${cleanName}`;
+  let i = 2;
+  while (i <= 100) {
+    try {
+      if (!existsSync(resolveSafeStoragePath(candidate))) break;
+    } catch {
+      break;
+    }
+    candidate = `${baseDir}/${stem} (${i})${ext}`;
+    i++;
+  }
+  return candidate;
+}
 
 const createFolderSchema = z.object({
   name: z.string().min(1).max(160),
@@ -27,6 +71,16 @@ const createShareSchema = z.object({
   expiresInDays: z.number().int().min(1).max(365).optional(),
   password: z.string().min(4).max(100).optional(),
 });
+
+async function resolveUserNasRoot(userNasFolder: string | null | undefined): Promise<string | null> {
+  const assigned = (userNasFolder ?? '').replace(/^\/+|\/+$/g, '');
+  if (assigned && !assigned.includes('..')) return assigned;
+  const res = await pool.query(`SELECT value FROM app_settings WHERE key = 'storage' LIMIT 1`);
+  const val = (res.rows[0]?.value ?? {}) as { activeSubpath?: string };
+  const globalPath = (val.activeSubpath ?? '').replace(/^\/+|\/+$/g, '');
+  if (globalPath && !globalPath.includes('..')) return globalPath;
+  return null;
+}
 
 export async function filesRoutes(app: FastifyInstance): Promise<void> {
   app.get('/files/overview', async (req, reply) => {
@@ -51,18 +105,33 @@ export async function filesRoutes(app: FastifyInstance): Promise<void> {
   app.get('/folders', async (req, reply) => {
     const user = await requireAuth(req, reply);
     if (!user) return;
+    maybeTriggerNasSync();
 
+    const nasRoot = await resolveUserNasRoot(user.nasFolder);
     const { parentId } = req.query as { parentId?: string };
+
     const res = parentId
       ? await pool.query(
           `SELECT id, name, parent_id, customer_ref, order_ref, created_at
-           FROM folders WHERE parent_id = $1 ORDER BY name ASC`,
-          [parentId]
+           FROM folders
+           WHERE parent_id = $1 AND ($2::text IS NULL OR nas_root = $2)
+           ORDER BY name ASC`,
+          [parentId, nasRoot]
         )
-      : await pool.query(
-          `SELECT id, name, parent_id, customer_ref, order_ref, created_at
-           FROM folders WHERE parent_id IS NULL ORDER BY name ASC`
-        );
+      : nasRoot
+        ? await pool.query(
+            `SELECT id, name, parent_id, customer_ref, order_ref, created_at
+             FROM folders
+             WHERE parent_id IS NULL AND nas_root = $1
+             ORDER BY name ASC`,
+            [nasRoot]
+          )
+        : await pool.query(
+            `SELECT id, name, parent_id, customer_ref, order_ref, created_at
+             FROM folders
+             WHERE parent_id IS NULL AND nas_root IS NULL
+             ORDER BY name ASC`
+          );
 
     return reply.send({
       folders: res.rows.map((r) => ({
@@ -85,9 +154,10 @@ export async function filesRoutes(app: FastifyInstance): Promise<void> {
       return reply.code(400).send({ error: 'Neplatný název složky.' });
     }
 
+    const nasRoot = await resolveUserNasRoot(user.nasFolder);
     const res = await pool.query(
-      `INSERT INTO folders (name, parent_id, customer_ref, order_ref, created_by)
-       VALUES ($1, $2, $3, $4, $5)
+      `INSERT INTO folders (name, parent_id, customer_ref, order_ref, created_by, nas_root)
+       VALUES ($1, $2, $3, $4, $5, $6)
        RETURNING id, name, parent_id, customer_ref, order_ref, created_at`,
       [
         parsed.data.name.trim(),
@@ -95,6 +165,7 @@ export async function filesRoutes(app: FastifyInstance): Promise<void> {
         parsed.data.customerRef ?? null,
         parsed.data.orderRef ?? null,
         user.id,
+        nasRoot,
       ]
     );
     const r = res.rows[0];
@@ -116,9 +187,17 @@ export async function filesRoutes(app: FastifyInstance): Promise<void> {
     const user = await requireAuth(req, reply);
     if (!user) return;
 
+    const nasRoot = await resolveUserNasRoot(user.nasFolder);
     const { folderId, q } = req.query as { folderId?: string; q?: string };
     const params: unknown[] = [];
     const conditions: string[] = [];
+
+    if (nasRoot) {
+      params.push(nasRoot);
+      conditions.push(`f.nas_root = $${params.length}`);
+    } else {
+      conditions.push(`f.nas_root IS NULL`);
+    }
 
     if (q && q.trim()) {
       params.push(`%${q.trim()}%`);
@@ -211,16 +290,18 @@ export async function filesRoutes(app: FastifyInstance): Promise<void> {
     const fileName = `${baseName}.${type}`;
     const buffer = await createBlankDocumentBuffer(type, baseName);
     const mimeType = getMimeTypeForNewDoc(type);
-    const storageKey = generateStorageKey(type);
+    const nasRoot = await resolveUserNasRoot(user.nasFolder);
+    const storageKey = await resolveStorageKeyForUserFile(nasRoot, folderId ?? null, fileName, type);
+    const finalFileName = path.basename(storageKey);
     const onlyOfficeKey = crypto.randomUUID();
 
     await saveBuffer(storageKey, buffer);
 
     const res = await pool.query(
-      `INSERT INTO files (folder_id, name, mime_type, extension, size_bytes, storage_key, version, onlyoffice_key, uploaded_by)
-       VALUES ($1, $2, $3, $4, $5, $6, 1, $7, $8)
+      `INSERT INTO files (folder_id, name, mime_type, extension, size_bytes, storage_key, version, onlyoffice_key, uploaded_by, nas_root)
+       VALUES ($1, $2, $3, $4, $5, $6, 1, $7, $8, $9)
        RETURNING id, folder_id, name, mime_type, extension, size_bytes, version, created_at, updated_at`,
-      [folderId ?? null, fileName, mimeType, type, buffer.length, storageKey, onlyOfficeKey, user.id]
+      [folderId ?? null, finalFileName, mimeType, type, buffer.length, storageKey, onlyOfficeKey, user.id, nasRoot]
     );
     const r = res.rows[0];
 
@@ -268,24 +349,27 @@ export async function filesRoutes(app: FastifyInstance): Promise<void> {
     const buffer = await data.toBuffer();
     const safeName = path.basename(data.filename || 'soubor');
     const extension = path.extname(safeName).replace(/^\./, '').toLowerCase() || 'bin';
-    const storageKey = generateStorageKey(extension);
+    const nasRoot = await resolveUserNasRoot(user.nasFolder);
+    const storageKey = await resolveStorageKeyForUserFile(nasRoot, folderId, safeName, extension);
+    const finalFileName = path.basename(storageKey);
     const onlyOfficeKey = crypto.randomUUID();
 
     await saveBuffer(storageKey, buffer);
 
     const res = await pool.query(
-      `INSERT INTO files (folder_id, name, mime_type, extension, size_bytes, storage_key, version, onlyoffice_key, uploaded_by)
-       VALUES ($1, $2, $3, $4, $5, $6, 1, $7, $8)
+      `INSERT INTO files (folder_id, name, mime_type, extension, size_bytes, storage_key, version, onlyoffice_key, uploaded_by, nas_root)
+       VALUES ($1, $2, $3, $4, $5, $6, 1, $7, $8, $9)
        RETURNING id, folder_id, name, mime_type, extension, size_bytes, version, created_at, updated_at`,
       [
         folderId,
-        safeName,
+        finalFileName,
         data.mimetype || 'application/octet-stream',
         extension,
         buffer.length,
         storageKey,
         onlyOfficeKey,
         user.id,
+        nasRoot,
       ]
     );
     const r = res.rows[0];

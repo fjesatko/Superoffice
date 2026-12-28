@@ -6,7 +6,8 @@ import { config } from '../config.js';
 import { pool, logAudit } from '../db/index.js';
 import { requireAuth } from '../lib/auth.js';
 import { getAiConfig, parseImageCommand, saveAiConfig } from '../lib/ai.js';
-import { decryptSecret } from '../lib/crypto.js';
+import { decryptSecret, encryptSecret } from '../lib/crypto.js';
+import { syncNasFolder } from '../lib/nasSync.js';
 
 const SETTINGS_KEY = 'storage';
 
@@ -56,6 +57,187 @@ const updateGeneralSchema = z.object({
 });
 
 export async function settingsRoutes(app: FastifyInstance): Promise<void> {
+  // ===== Účty placených a API fotobank (Creative Fabrica, Pexels, Unsplash, Pixabay, Shutterstock…) =====
+  const STOCK_KEY = 'stock_accounts';
+  const stockProviderEnum = z.enum([
+    'creative_fabrica',
+    'shutterstock',
+    'adobe_stock',
+    'freepik',
+    'pexels',
+    'unsplash',
+    'pixabay',
+    'custom',
+  ]);
+
+  interface StoredStockAccount {
+    id: string;
+    name: string;
+    provider: z.infer<typeof stockProviderEnum>;
+    portalUrl: string;
+    apiKeyEncrypted?: string | null;
+    enabled: boolean;
+  }
+
+  app.get('/settings/stock-accounts', async (req, reply) => {
+    const user = await requireAuth(req, reply);
+    if (!user) return;
+    const res = await pool.query(`SELECT value FROM app_settings WHERE key = $1 LIMIT 1`, [STOCK_KEY]);
+    const list = Array.isArray(res.rows[0]?.value) ? (res.rows[0].value as StoredStockAccount[]) : [];
+    return reply.send({
+      accounts: list.map((a) => ({
+        id: a.id,
+        name: a.name,
+        provider: a.provider,
+        portalUrl: a.portalUrl,
+        enabled: Boolean(a.enabled),
+        hasApiKey: Boolean(a.apiKeyEncrypted),
+      })),
+    });
+  });
+
+  app.put('/settings/stock-accounts', async (req, reply) => {
+    const user = await requireAuth(req, reply);
+    if (!user) return;
+    if (user.role !== 'admin') {
+      return reply.code(403).send({ error: 'Správa účtů fotobank je dostupná pouze administrátorovi.' });
+    }
+    const schema = z.object({
+      accounts: z.array(
+        z.object({
+          id: z.string().min(1).max(80),
+          name: z.string().trim().min(1).max(100),
+          provider: stockProviderEnum,
+          portalUrl: z.string().trim().max(300).optional().default(''),
+          apiKey: z.string().trim().max(500).optional(),
+          enabled: z.boolean().default(true),
+        })
+      ),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) return reply.code(400).send({ error: 'Neplatný seznam účtů fotobank.' });
+
+    const existingRes = await pool.query(`SELECT value FROM app_settings WHERE key = $1 LIMIT 1`, [STOCK_KEY]);
+    const existingList = Array.isArray(existingRes.rows[0]?.value)
+      ? (existingRes.rows[0].value as StoredStockAccount[])
+      : [];
+    const existingMap = new Map(existingList.map((e) => [e.id, e]));
+
+    const nextList: StoredStockAccount[] = parsed.data.accounts.map((a) => {
+      const prev = existingMap.get(a.id);
+      const apiKeyEncrypted =
+        a.apiKey && a.apiKey.length > 0
+          ? encryptSecret(a.apiKey)
+          : prev?.apiKeyEncrypted ?? null;
+      return {
+        id: a.id,
+        name: a.name,
+        provider: a.provider,
+        portalUrl: a.portalUrl,
+        apiKeyEncrypted,
+        enabled: a.enabled,
+      };
+    });
+
+    await pool.query(
+      `INSERT INTO app_settings (key, value, updated_at)
+       VALUES ($1, $2::jsonb, NOW())
+       ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
+      [STOCK_KEY, JSON.stringify(nextList)]
+    );
+    await logAudit(user.id, 'settings.stock_accounts.update', 'settings', STOCK_KEY, {
+      count: nextList.length,
+    });
+    return reply.send({
+      ok: true,
+      accounts: nextList.map((a) => ({
+        id: a.id,
+        name: a.name,
+        provider: a.provider,
+        portalUrl: a.portalUrl,
+        enabled: a.enabled,
+        hasApiKey: Boolean(a.apiKeyEncrypted),
+      })),
+    });
+  });
+
+  app.get('/stock/search', async (req, reply) => {
+    const user = await requireAuth(req, reply);
+    if (!user) return;
+    const { accountId, q } = req.query as { accountId?: string; q?: string };
+    const query = (q ?? '').trim();
+    if (!accountId || !query) return reply.send({ photos: [] });
+
+    const res = await pool.query(`SELECT value FROM app_settings WHERE key = $1 LIMIT 1`, [STOCK_KEY]);
+    const list = Array.isArray(res.rows[0]?.value) ? (res.rows[0].value as StoredStockAccount[]) : [];
+    const acc = list.find((a) => a.id === accountId && a.enabled);
+    if (!acc || !acc.apiKeyEncrypted) {
+      return reply.code(400).send({ error: 'Účet fotobanky nemá uložený API klíč nebo je vypnutý.' });
+    }
+    const apiKey = decryptSecret(acc.apiKeyEncrypted);
+
+    try {
+      if (acc.provider === 'pexels') {
+        const r = await fetch(
+          `https://api.pexels.com/v1/search?query=${encodeURIComponent(query)}&per_page=18`,
+          { headers: { Authorization: apiKey } }
+        );
+        if (!r.ok) return reply.code(502).send({ error: `Pexels API chyba (${r.status}).` });
+        const data = (await r.json()) as {
+          photos?: Array<{ id: number; alt?: string; src: { medium: string; large2x: string } }>;
+        };
+        return reply.send({
+          photos: (data.photos ?? []).map((p) => ({
+            id: `pexels-${p.id}`,
+            title: p.alt || 'Pexels',
+            thumb: p.src.medium,
+            url: p.src.large2x,
+          })),
+        });
+      }
+      if (acc.provider === 'unsplash') {
+        const r = await fetch(
+          `https://api.unsplash.com/search/photos?query=${encodeURIComponent(query)}&per_page=18`,
+          { headers: { Authorization: `Client-ID ${apiKey}` } }
+        );
+        if (!r.ok) return reply.code(502).send({ error: `Unsplash API chyba (${r.status}).` });
+        const data = (await r.json()) as {
+          results?: Array<{ id: string; alt_description?: string; urls: { small: string; regular: string } }>;
+        };
+        return reply.send({
+          photos: (data.results ?? []).map((p) => ({
+            id: `unsplash-${p.id}`,
+            title: p.alt_description || 'Unsplash',
+            thumb: p.urls.small,
+            url: p.urls.regular,
+          })),
+        });
+      }
+      if (acc.provider === 'pixabay') {
+        const r = await fetch(
+          `https://pixabay.com/api/?key=${encodeURIComponent(apiKey)}&q=${encodeURIComponent(query)}&image_type=photo&per_page=18`
+        );
+        if (!r.ok) return reply.code(502).send({ error: `Pixabay API chyba (${r.status}).` });
+        const data = (await r.json()) as {
+          hits?: Array<{ id: number; tags?: string; webformatURL: string; largeImageURL: string }>;
+        };
+        return reply.send({
+          photos: (data.hits ?? []).map((p) => ({
+            id: `pixabay-${p.id}`,
+            title: p.tags || 'Pixabay',
+            thumb: p.webformatURL,
+            url: p.largeImageURL,
+          })),
+        });
+      }
+      return reply.code(400).send({
+        error: 'Tento poskytovatel nepodporuje přímé vyhledávání přes API — použij tlačítko Otevřít účet a vlož obrázek z URL nebo souboru.',
+      });
+    } catch (err) {
+      return reply.code(502).send({ error: err instanceof Error ? err.message : 'Chyba komunikace s fotobankou.' });
+    }
+  });
+
   app.get('/settings/integrations', async (req, reply) => {
     const user = await requireAuth(req, reply);
     if (!user) return;
@@ -367,7 +549,10 @@ export async function settingsRoutes(app: FastifyInstance): Promise<void> {
     let availableDirs: string[] = [];
     try {
       const entries = await readdir(config.storageDir, { withFileTypes: true });
-      availableDirs = entries.filter((e) => e.isDirectory()).map((e) => e.name).sort();
+      availableDirs = entries
+        .filter((e) => e.isDirectory() && !e.name.startsWith('.') && !e.name.startsWith('@') && e.name !== '#recycle')
+        .map((e) => e.name)
+        .sort();
     } catch {
       availableDirs = [];
     }
@@ -424,6 +609,8 @@ export async function settingsRoutes(app: FastifyInstance): Promise<void> {
 
     await logAudit(user.id, 'settings.storage.update', 'settings', SETTINGS_KEY, value);
 
-    return reply.send({ ok: true, ...value, resolvedPath });
+    const sync = await syncNasFolder(cleanSubpath).catch(() => null);
+
+    return reply.send({ ok: true, ...value, resolvedPath, sync });
   });
 }

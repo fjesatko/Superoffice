@@ -32,7 +32,14 @@ export default function OnlyOfficeEditorPage() {
         setTitle(data.config.document.title);
         setIsPdf(data.config.documentType === 'pdf');
 
-        const scriptUrl = `${data.documentServerUrl}/web-apps/apps/api/documents/api.js`;
+        const rawDocUrl = (data.documentServerUrl ?? '').replace(/\/$/, '');
+        const isEnvLocal = !rawDocUrl || /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(rawDocUrl);
+        const isBrowserLocal = /^(localhost|127\.0\.0\.1)$/i.test(window.location.hostname);
+        const docServerUrl =
+          isEnvLocal && !isBrowserLocal
+            ? `${window.location.protocol}//${window.location.hostname}:6702`
+            : rawDocUrl;
+        const scriptUrl = `${docServerUrl}/web-apps/apps/api/documents/api.js`;
         await new Promise<void>((resolve, reject) => {
           if (window.DocsAPI) return resolve();
           const script = document.createElement('script');

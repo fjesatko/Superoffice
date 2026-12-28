@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import type { AuthUser, UserRole } from '@superoffice/shared';
+import type { AuthUser, PermissionKey } from '@superoffice/shared';
 import {
   LayoutDashboard,
   FolderOpen,
@@ -33,57 +33,51 @@ import {
 import { apiFetch } from '@/lib/api';
 import { resizeAvatarToDataUrl } from '@/lib/avatar';
 import { registerBiometricPasskey } from '@/lib/webauthn';
+import { LanguageToggle, useI18n, type TranslationKey } from '@/lib/i18n';
 
 interface NavItem {
   href: string;
-  label: string;
+  labelKey: TranslationKey;
   icon: typeof LayoutDashboard;
+  permission?: PermissionKey;
   soon?: boolean;
 }
 
 interface NavGroup {
-  title: string;
+  titleKey: TranslationKey;
   items: NavItem[];
 }
 
 const NAV_GROUPS: NavGroup[] = [
   {
-    title: 'Kancelář',
+    titleKey: 'nav.group.office',
     items: [
-      { href: '/', label: 'Přehled', icon: LayoutDashboard },
-      { href: '/files', label: 'Soubory a Office', icon: FolderOpen },
-      { href: '/notes', label: 'Poznámky a Wiki', icon: BookOpen },
-      { href: '/design', label: 'Grafický editor', icon: Palette },
-      { href: '/mail', label: 'E-mail', icon: Mail },
-      { href: '/chat', label: 'Týmový chat', icon: MessageSquare },
-      { href: '/meet', label: 'Videomeeting', icon: Video },
-      { href: '/contacts', label: 'Kontakty (CRM)', icon: Users },
+      { href: '/', labelKey: 'nav.dashboard', icon: LayoutDashboard, permission: 'dashboard' },
+      { href: '/files', labelKey: 'nav.files', icon: FolderOpen, permission: 'files' },
+      { href: '/design', labelKey: 'nav.design', icon: Palette, permission: 'design' },
+      { href: '/notes', labelKey: 'nav.notes', icon: BookOpen, permission: 'notes' },
+      { href: '/mail', labelKey: 'nav.mail', icon: Mail, permission: 'mail' },
+      { href: '/chat', labelKey: 'nav.chat', icon: MessageSquare, permission: 'chat' },
+      { href: '/meet', labelKey: 'nav.meet', icon: Video, permission: 'meet' },
+      { href: '/contacts', labelKey: 'nav.contacts', icon: Users, permission: 'contacts' },
     ],
   },
   {
-    title: 'Plánování',
+    titleKey: 'nav.group.planning',
     items: [
-      { href: '/calendar', label: 'Kalendář', icon: CalendarDays },
-      { href: '/tasks', label: 'Úkoly a Kanban', icon: CheckSquare },
-      { href: '/timesheet', label: 'Docházka a výkazy', icon: Clock },
+      { href: '/calendar', labelKey: 'nav.calendar', icon: CalendarDays, permission: 'calendar' },
+      { href: '/tasks', labelKey: 'nav.tasks', icon: CheckSquare, permission: 'tasks' },
+      { href: '/timesheet', labelKey: 'nav.timesheet', icon: Clock, permission: 'timesheet' },
     ],
   },
   {
-    title: 'Správa',
+    titleKey: 'nav.group.admin',
     items: [
-      { href: '/settings', label: 'Nastavení systému', icon: Settings },
-      { href: '/install', label: 'Instalátor a stav', icon: ServerCog },
+      { href: '/settings', labelKey: 'nav.settings', icon: Settings, permission: 'settings' },
+      { href: '/install', labelKey: 'nav.install', icon: ServerCog, permission: 'install' },
     ],
   },
 ];
-
-const ROLE_LABELS: Record<UserRole, string> = {
-  admin: 'Admin',
-  dispatcher: 'Dispečink',
-  technician: 'Technik',
-  accountant: 'Účetní',
-  external: 'Externí',
-};
 
 function getInitials(name: string): string {
   return name
@@ -97,6 +91,7 @@ function getInitials(name: string): string {
 export function AppShell({ children, fullWidth = false }: { children: React.ReactNode; fullWidth?: boolean }) {
   const pathname = usePathname();
   const router = useRouter();
+  const { t, setLang } = useI18n();
   const [user, setUser] = useState<AuthUser | null>(null);
   const [checking, setChecking] = useState(true);
   const [integrations, setIntegrations] = useState({ revizorEnabled: false, workproEnabled: false });
@@ -258,6 +253,9 @@ export function AppShell({ children, fullWidth = false }: { children: React.Reac
       .then((res) => {
         if (active) {
           setUser(res.user);
+          if (res.user.language === 'en' || res.user.language === 'cs') {
+            setLang(res.user.language, false);
+          }
           setChecking(false);
           apiFetch<{ revizorEnabled: boolean; workproEnabled: boolean }>('/settings/integrations')
             .then((cfg) => {
@@ -276,18 +274,24 @@ export function AppShell({ children, fullWidth = false }: { children: React.Reac
     };
   }, [router]);
 
+  const canViewItem = (item: NavItem) => {
+    if (!user) return false;
+    if (user.role === 'admin') return true;
+    if (!item.permission) return true;
+    if (!user.permissions) return true;
+    return user.permissions.includes(item.permission);
+  };
+
   const navGroups = NAV_GROUPS.map((group) => {
-    if (group.title === 'Plánování' && (integrations.revizorEnabled || integrations.workproEnabled)) {
-      return {
-        ...group,
-        items: [
-          ...group.items,
-          { href: '/integrations', label: 'Externí integrace', icon: PlugZap, soon: true },
-        ],
-      };
-    }
-    return group;
-  });
+    const items =
+      group.titleKey === 'nav.group.planning' && (integrations.revizorEnabled || integrations.workproEnabled)
+        ? [...group.items, { href: '/integrations', labelKey: 'nav.integrations' as TranslationKey, icon: PlugZap, soon: true }]
+        : group.items;
+    return {
+      ...group,
+      items: items.filter(canViewItem),
+    };
+  }).filter((group) => group.items.length > 0);
 
   async function handleLogout() {
     await apiFetch('/auth/logout', { method: 'POST' }).catch(() => undefined);
@@ -297,7 +301,7 @@ export function AppShell({ children, fullWidth = false }: { children: React.Reac
   if (checking) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950 text-sm text-slate-500">
-        Načítám portál SuperOffice…
+        {t('nav.loadingPortal')}
       </div>
     );
   }
@@ -363,9 +367,9 @@ export function AppShell({ children, fullWidth = false }: { children: React.Reac
         {/* Navigation Groups */}
         <nav aria-label="Hlavní navigace" className="flex-1 overflow-y-auto px-3 py-2 space-y-5">
           {navGroups.map((group) => (
-            <div key={group.title}>
+            <div key={group.titleKey}>
               <div className="px-3 mb-1.5 text-[10px] font-semibold uppercase tracking-widest text-slate-500">
-                {group.title}
+                {t(group.titleKey)}
               </div>
               <ul className="space-y-0.5">
                 {group.items.map((item) => {
@@ -396,7 +400,7 @@ export function AppShell({ children, fullWidth = false }: { children: React.Reac
                             }`}
                             aria-hidden="true"
                           />
-                          <span className="truncate">{item.label}</span>
+                          <span className="truncate">{t(item.labelKey)}</span>
                         </span>
                         {item.soon ? (
                           <span className="shrink-0 rounded-full bg-slate-800 px-2 py-0.5 text-[10px] font-medium text-slate-400">
@@ -447,26 +451,31 @@ export function AppShell({ children, fullWidth = false }: { children: React.Reac
                 </div>
               </div>
 
-              <div className="mt-2.5 pt-2.5 border-t border-slate-700/60 flex items-center justify-between gap-2">
-                <span className="inline-flex items-center rounded-md bg-blue-500/15 px-2 py-0.5 text-[10px] font-medium text-blue-300 ring-1 ring-inset ring-blue-500/20">
-                  {ROLE_LABELS[user.role] ?? user.role}
-                </span>
-                <div className="flex items-center gap-1">
-                  <button
-                    type="button"
-                    onClick={openPasskeyDialog}
-                    title="Biometrické přihlašování (Touch ID / Face ID)"
-                    className="p-1.5 rounded-lg text-slate-400 hover:text-blue-400 hover:bg-slate-700/70 transition-colors cursor-pointer"
-                  >
-                    <Fingerprint className="h-3.5 w-3.5" aria-hidden="true" />
-                  </button>
-                  <Link
-                    href="/settings"
-                    title="Nastavení systému"
-                    className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-700/70 transition-colors"
-                  >
-                    <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
-                  </Link>
+              <div className="mt-2.5 pt-2.5 border-t border-slate-700/60 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center rounded-md bg-blue-500/15 px-2 py-0.5 text-[10px] font-medium text-blue-300 ring-1 ring-inset ring-blue-500/20 truncate">
+                    {user.roleName ?? user.role}
+                  </span>
+                  <LanguageToggle />
+                </div>
+                <div className="flex items-center justify-between gap-1">
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={openPasskeyDialog}
+                      title="Biometrické přihlašování (Touch ID / Face ID)"
+                      className="p-1.5 rounded-lg text-slate-400 hover:text-blue-400 hover:bg-slate-700/70 transition-colors cursor-pointer"
+                    >
+                      <Fingerprint className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                    <Link
+                      href="/settings"
+                      title="Nastavení systému"
+                      className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-700/70 transition-colors"
+                    >
+                      <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+                    </Link>
+                  </div>
                   <button
                     type="button"
                     onClick={handleLogout}

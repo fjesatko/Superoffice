@@ -6,9 +6,11 @@ import { Fingerprint, Sparkles } from 'lucide-react';
 import { apiFetch } from '@/lib/api';
 import { isBiometricSupported, loginWithBiometricPasskey } from '@/lib/webauthn';
 import { StarryNightCanvas } from '@/components/StarryNightCanvas';
+import { LanguageToggle, useI18n } from '@/lib/i18n';
 
 export default function LoginPage() {
   const router = useRouter();
+  const { t } = useI18n();
   const [email, setEmail] = useState('admin@firma.cz');
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -62,25 +64,28 @@ export default function LoginPage() {
 
       {/* Frosted glass login card */}
       <div className="relative z-10 w-full max-w-sm rounded-3xl bg-slate-900/55 backdrop-blur-xl border border-white/15 p-7 shadow-[0_24px_80px_rgba(2,6,23,0.75)]">
-        <div className="flex items-center gap-3.5 mb-7">
-          <img
-            src="/brand/superoffice-icon.svg"
-            alt="SuperOffice"
-            className="h-11 w-11 shrink-0 rounded-2xl shadow-lg shadow-blue-500/30 ring-1 ring-white/20"
-          />
-          <div>
-            <h1 className="text-xl font-semibold tracking-tight text-white flex items-center gap-1.5">
-              SuperOffice
-              <Sparkles className="h-4 w-4 text-sky-300" aria-hidden="true" />
-            </h1>
-            <p className="text-xs text-slate-300/80">Přihlášení do firemního portálu</p>
+        <div className="flex items-start justify-between gap-3 mb-7">
+          <div className="flex items-center gap-3.5">
+            <img
+              src="/brand/superoffice-icon.svg"
+              alt="SuperOffice"
+              className="h-11 w-11 shrink-0 rounded-2xl shadow-lg shadow-blue-500/30 ring-1 ring-white/20"
+            />
+            <div>
+              <h1 className="text-xl font-semibold tracking-tight text-white flex items-center gap-1.5">
+                SuperOffice
+                <Sparkles className="h-4 w-4 text-sky-300" aria-hidden="true" />
+              </h1>
+              <p className="text-xs text-slate-300/80">{t('auth.subtitle')}</p>
+            </div>
           </div>
+          <LanguageToggle />
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
             <label htmlFor="email" className="block text-xs font-medium text-slate-200 mb-1.5">
-              E-mail
+              {t('auth.email')}
             </label>
             <input
               id="email"
@@ -95,7 +100,7 @@ export default function LoginPage() {
 
           <div>
             <label htmlFor="password" className="block text-xs font-medium text-slate-200 mb-1.5">
-              Heslo
+              {t('auth.password')}
             </label>
             <input
               id="password"

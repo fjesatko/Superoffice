@@ -87,7 +87,7 @@ services:
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-change_me_admin_password}
       ADMIN_NAME: ${ADMIN_NAME:-Administrátor}
     volumes:
-      - ${HOST_STORAGE_PATH:-./data/storage}:/data/storage
+      - ${HOST_STORAGE_PATH:-/volume1/homes}:/data/storage
     networks:
       - superoffice_net
 
@@ -109,7 +109,7 @@ services:
       REDIS_URL: redis://:${REDIS_PASSWORD:-change_me_redis_password}@redis:6379
       STORAGE_DIR: /data/storage
     volumes:
-      - ${HOST_STORAGE_PATH:-./data/storage}:/data/storage
+      - ${HOST_STORAGE_PATH:-/volume1/homes}:/data/storage
     networks:
       - superoffice_net
 

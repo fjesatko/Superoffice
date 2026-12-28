@@ -1,10 +1,18 @@
 'use client';
 
 import { FormEvent, useCallback, useEffect, useRef, useState } from 'react';
-import type { AiSettings, StorageSettings, UserRole } from '@superoffice/shared';
+import {
+  APP_PERMISSIONS,
+  type AiSettings,
+  type PermissionKey,
+  type RoleDefinition,
+  type StorageSettings,
+  type UserRole,
+} from '@superoffice/shared';
 import { AppShell } from '@/components/AppShell';
 import { apiFetch, formatBytes } from '@/lib/api';
 import { resizeAvatarToDataUrl } from '@/lib/avatar';
+import { useI18n, type AppLang } from '@/lib/i18n';
 import {
   Building2,
   HardDrive,
@@ -19,6 +27,8 @@ import {
   RefreshCw,
   PlugZap,
   Pencil,
+  Plus,
+  KeyRound,
   Trash2,
 } from 'lucide-react';
 
@@ -41,6 +51,7 @@ interface AdminUserRow {
   email: string;
   fullName: string;
   role: UserRole;
+  nasFolder?: string | null;
   avatarUrl?: string | null;
   isActive: boolean;
   createdAt: string;
@@ -67,6 +78,7 @@ const TABS: Array<{ key: TabKey; label: string; icon: typeof Building2 }> = [
 ];
 
 export default function SettingsPage() {
+  const { lang, setLang, defaultLang, setDefaultLang, t } = useI18n();
   const [tab, setTab] = useState<TabKey>('general');
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
@@ -81,21 +93,33 @@ export default function SettingsPage() {
   const [maxUploadMb, setMaxUploadMb] = useState(100);
   const [quotaGb, setQuotaGb] = useState('');
 
-  // Users
+  // Users & Roles
   const [users, setUsers] = useState<AdminUserRow[]>([]);
+  const [roles, setRoles] = useState<RoleDefinition[]>([]);
+  const [nasFolders, setNasFolders] = useState<string[]>([]);
   const userDialogRef = useRef<HTMLDialogElement>(null);
   const editUserDialogRef = useRef<HTMLDialogElement>(null);
+  const roleDialogRef = useRef<HTMLDialogElement>(null);
+  const [editingRole, setEditingRole] = useState<{
+    id: string | null;
+    name: string;
+    description: string;
+    permissions: PermissionKey[];
+    isSystem: boolean;
+  } | null>(null);
   const [newUser, setNewUser] = useState({
     fullName: '',
     email: '',
     password: '',
-    role: 'technician' as UserRole,
+    role: 'user' as UserRole,
+    nasFolder: '',
   });
   const [editingUser, setEditingUser] = useState<{
     id: string;
     fullName: string;
     email: string;
     role: UserRole;
+    nasFolder: string;
     avatarUrl: string | null;
     isActive: boolean;
     password: string;
@@ -110,11 +134,56 @@ export default function SettingsPage() {
 
   // Optional modules / integrations
   const [modules, setModules] = useState({ revizorEnabled: false, workproEnabled: false });
+  interface StockAccountRow {
+    id: string;
+    name: string;
+    provider: 'creative_fabrica' | 'shutterstock' | 'adobe_stock' | 'freepik' | 'pexels' | 'unsplash' | 'pixabay' | 'custom';
+    portalUrl: string;
+    enabled: boolean;
+    hasApiKey?: boolean;
+    apiKey?: string;
+  }
+  const [stockAccounts, setStockAccounts] = useState<StockAccountRow[]>([]);
 
   const loadModules = useCallback(async () => {
-    const data = await apiFetch<{ revizorEnabled: boolean; workproEnabled: boolean }>('/settings/integrations');
+    const [data, stockData] = await Promise.all([
+      apiFetch<{ revizorEnabled: boolean; workproEnabled: boolean }>('/settings/integrations'),
+      apiFetch<{ accounts: StockAccountRow[] }>('/settings/stock-accounts').catch(() => ({ accounts: [] })),
+    ]);
     setModules(data);
+    setStockAccounts(stockData.accounts);
   }, []);
+
+  async function saveStockAccounts(next: StockAccountRow[]) {
+    setBusy(true);
+    setStatus(null);
+    try {
+      const res = await apiFetch<{ accounts: StockAccountRow[] }>('/settings/stock-accounts', {
+        method: 'PUT',
+        body: JSON.stringify({ accounts: next }),
+      });
+      setStockAccounts(res.accounts);
+      setStatus({ kind: 'ok', text: 'Účty fotobank byly bezpečně uloženy.' });
+    } catch (err) {
+      setStatus({ kind: 'err', text: err instanceof Error ? err.message : 'Uložení fotobank selhalo.' });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function addStockAccount() {
+    setStockAccounts((prev) => [
+      ...prev,
+      {
+        id: `stock_${Date.now()}`,
+        name: 'Creative Fabrica',
+        provider: 'creative_fabrica',
+        portalUrl: 'https://www.creativefabrica.com/',
+        enabled: true,
+        apiKey: '',
+      },
+    ]);
+  }
 
   const loadAi = useCallback(async () => {
     const data = await apiFetch<AiSettings>('/settings/ai');
@@ -137,10 +206,16 @@ export default function SettingsPage() {
 
   const loadUsers = useCallback(async () => {
     try {
-      const data = await apiFetch<{ users: AdminUserRow[] }>('/auth/users');
-      setUsers(data.users);
+      const [usersData, rolesData, storageData] = await Promise.all([
+        apiFetch<{ users: AdminUserRow[] }>('/auth/users'),
+        apiFetch<{ roles: RoleDefinition[] }>('/roles'),
+        apiFetch<StorageSettings>('/settings/storage').catch(() => null),
+      ]);
+      setUsers(usersData.users);
+      setRoles(rolesData.roles);
+      if (storageData) setNasFolders(storageData.availableDirs);
     } catch (err) {
-      setStatus({ kind: 'err', text: err instanceof Error ? err.message : 'Nelze načíst uživatele.' });
+      setStatus({ kind: 'err', text: err instanceof Error ? err.message : 'Nelze načíst uživatele a role.' });
     }
   }, []);
 
@@ -299,7 +374,7 @@ export default function SettingsPage() {
         body: JSON.stringify(newUser),
       });
       userDialogRef.current?.close();
-      setNewUser({ fullName: '', email: '', password: '', role: 'technician' });
+      setNewUser({ fullName: '', email: '', password: '', role: roles.find((r) => !r.isSystem)?.slug ?? 'user', nasFolder: '' });
       await loadUsers();
       setStatus({ kind: 'ok', text: 'Nový uživatel byl založen.' });
     } catch (err) {
@@ -309,7 +384,7 @@ export default function SettingsPage() {
     }
   }
 
-  async function updateUser(id: string, patch: { role?: UserRole; isActive?: boolean }) {
+  async function updateUser(id: string, patch: { role?: UserRole; nasFolder?: string | null; isActive?: boolean }) {
     try {
       await apiFetch(`/auth/users/${id}`, {
         method: 'PATCH',
@@ -328,6 +403,7 @@ export default function SettingsPage() {
       fullName: u.fullName,
       email: u.email,
       role: u.role,
+      nasFolder: u.nasFolder ?? '',
       avatarUrl: u.avatarUrl ?? null,
       isActive: u.isActive,
       password: '',
@@ -347,6 +423,7 @@ export default function SettingsPage() {
           fullName: editingUser.fullName,
           email: editingUser.email,
           role: editingUser.role,
+          nasFolder: editingUser.nasFolder.trim() || null,
           isActive: editingUser.isActive,
           avatarUrl: editingUser.avatarUrl,
           ...(editingUser.password.trim() ? { password: editingUser.password.trim() } : {}),
@@ -370,6 +447,86 @@ export default function SettingsPage() {
       setStatus({ kind: 'ok', text: 'Uživatel byl smazán.' });
     } catch (err) {
       setStatus({ kind: 'err', text: err instanceof Error ? err.message : 'Smazání selhalo.' });
+    }
+  }
+
+  function openNewRole() {
+    setEditingRole({
+      id: null,
+      name: '',
+      description: '',
+      permissions: ['dashboard', 'files', 'files_edit', 'notes', 'mail', 'chat', 'calendar', 'tasks'],
+      isSystem: false,
+    });
+    roleDialogRef.current?.showModal();
+  }
+
+  function openEditRole(r: RoleDefinition) {
+    setEditingRole({
+      id: r.id,
+      name: r.name,
+      description: r.description,
+      permissions: [...r.permissions],
+      isSystem: r.isSystem,
+    });
+    roleDialogRef.current?.showModal();
+  }
+
+  function toggleRolePermission(key: PermissionKey) {
+    if (!editingRole || editingRole.isSystem) return;
+    const exists = editingRole.permissions.includes(key);
+    setEditingRole({
+      ...editingRole,
+      permissions: exists
+        ? editingRole.permissions.filter((p) => p !== key)
+        : [...editingRole.permissions, key],
+    });
+  }
+
+  async function handleSaveRole(e: FormEvent) {
+    e.preventDefault();
+    if (!editingRole) return;
+    setBusy(true);
+    setStatus(null);
+    try {
+      if (editingRole.id) {
+        await apiFetch(`/roles/${editingRole.id}`, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            name: editingRole.name,
+            description: editingRole.description,
+            permissions: editingRole.permissions,
+          }),
+        });
+        setStatus({ kind: 'ok', text: `Role „${editingRole.name}“ byla upravena.` });
+      } else {
+        await apiFetch('/roles', {
+          method: 'POST',
+          body: JSON.stringify({
+            name: editingRole.name,
+            description: editingRole.description,
+            permissions: editingRole.permissions,
+          }),
+        });
+        setStatus({ kind: 'ok', text: `Role „${editingRole.name}“ byla vytvořena.` });
+      }
+      roleDialogRef.current?.close();
+      await loadUsers();
+    } catch (err) {
+      setStatus({ kind: 'err', text: err instanceof Error ? err.message : 'Uložení role selhalo.' });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleDeleteRole(r: RoleDefinition) {
+    if (!confirm(`Opravdu smazat roli „${r.name}“?`)) return;
+    try {
+      await apiFetch(`/roles/${r.id}`, { method: 'DELETE' });
+      await loadUsers();
+      setStatus({ kind: 'ok', text: `Role „${r.name}“ byla smazána.` });
+    } catch (err) {
+      setStatus({ kind: 'err', text: err instanceof Error ? err.message : 'Smazání role selhalo.' });
     }
   }
 
@@ -482,6 +639,36 @@ export default function SettingsPage() {
               </select>
             </div>
             <div>
+              <label htmlFor="defaultLang" className="block font-medium mb-1">
+                {t('settings.defaultLanguage')}
+              </label>
+              <select
+                id="defaultLang"
+                value={defaultLang}
+                onChange={(e) => setDefaultLang(e.target.value as AppLang)}
+                className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2"
+              >
+                <option value="cs">Čeština (CZ)</option>
+                <option value="en">English (EN)</option>
+              </select>
+              <p className="text-[11px] text-slate-400 mt-1">{t('settings.defaultLanguageHint')}</p>
+            </div>
+            <div>
+              <label htmlFor="userLang" className="block font-medium mb-1">
+                {t('settings.userLanguage')}
+              </label>
+              <select
+                id="userLang"
+                value={lang}
+                onChange={(e) => setLang(e.target.value as AppLang)}
+                className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2"
+              >
+                <option value="cs">Čeština (CZ)</option>
+                <option value="en">English (EN)</option>
+              </select>
+              <p className="text-[11px] text-slate-400 mt-1">{t('settings.userLanguageHint')}</p>
+            </div>
+            <div>
               <label htmlFor="sessionTtlDays" className="block font-medium mb-1">
                 Platnost přihlášení (dny)
               </label>
@@ -525,6 +712,75 @@ export default function SettingsPage() {
             Uložit obecné nastavení
           </button>
         </form>
+      )}
+
+      {tab === 'general' && (
+        <section className="mt-6 max-w-2xl rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4 text-sm">
+          <div>
+            <h2 className="font-semibold text-base">O aplikaci a licence (Open Source)</h2>
+            <p className="text-xs text-slate-500 mt-1">
+              Informace o vytvoření portálu SuperOffice a odkazy na licence použitých open-source technologií.
+            </p>
+          </div>
+
+          <dl className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+            <div className="rounded-xl bg-slate-50 dark:bg-slate-950 p-3">
+              <dt className="text-slate-500">Aplikace</dt>
+              <dd className="font-semibold mt-0.5">SuperOffice Portal</dd>
+            </div>
+            <div className="rounded-xl bg-slate-50 dark:bg-slate-950 p-3">
+              <dt className="text-slate-500">Vytvořil</dt>
+              <dd className="font-semibold mt-0.5">František Yeshatko (© 2026)</dd>
+            </div>
+            <div className="rounded-xl bg-slate-50 dark:bg-slate-950 p-3">
+              <dt className="text-slate-500">Kontakt</dt>
+              <dd className="font-semibold mt-0.5">{general?.companyName || 'SuperOffice'}</dd>
+            </div>
+            <div className="rounded-xl bg-slate-50 dark:bg-slate-950 p-3">
+              <dt className="text-slate-500">Licence aplikace</dt>
+              <dd className="font-semibold mt-0.5">
+                <a
+                  href="https://opensource.org/license/mit"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-blue-600 dark:text-blue-400 hover:underline"
+                >
+                  MIT License (Open Source) ↗
+                </a>
+              </dd>
+            </div>
+          </dl>
+
+          <div className="pt-2 border-t border-slate-100 dark:border-slate-800">
+            <p className="text-xs font-semibold text-slate-600 dark:text-slate-300 mb-2">
+              Použité open-source knihovny a licence
+            </p>
+            <div className="flex flex-wrap gap-2 text-xs">
+              {[
+                { name: 'Next.js', url: 'https://github.com/vercel/next.js/blob/canary/license.md' },
+                { name: 'React', url: 'https://github.com/facebook/react/blob/main/LICENSE' },
+                { name: 'Fastify', url: 'https://github.com/fastify/fastify/blob/main/LICENSE' },
+                { name: 'Fabric.js', url: 'https://github.com/fabricjs/fabric.js/blob/master/LICENSE' },
+                { name: 'Tailwind CSS', url: 'https://github.com/tailwindlabs/tailwindcss/blob/main/LICENSE' },
+                { name: 'Lucide Icons', url: 'https://github.com/lucide-icons/lucide/blob/main/LICENSE' },
+                { name: 'PostgreSQL', url: 'https://www.postgresql.org/about/licence/' },
+                { name: 'pgvector', url: 'https://github.com/pgvector/pgvector/blob/master/LICENSE' },
+                { name: 'Redis', url: 'https://redis.io/legal/licenses/' },
+                { name: 'ONLYOFFICE Docs CE', url: 'https://github.com/ONLYOFFICE/DocumentServer/blob/master/LICENSE.txt' },
+              ].map((lib) => (
+                <a
+                  key={lib.name}
+                  href={lib.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 hover:border-blue-400 px-2.5 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-200"
+                >
+                  {lib.name} ↗
+                </a>
+              ))}
+            </div>
+          </div>
+        </section>
       )}
 
       {/* TAB: STORAGE */}
@@ -662,101 +918,217 @@ export default function SettingsPage() {
 
       {/* TAB: USERS */}
       {tab === 'users' && (
-        <section className="space-y-4">
-          <div className="flex items-center justify-between">
-            <h2 className="font-semibold">Uživatelé a role ({users.length})</h2>
-            <button
-              type="button"
-              onClick={() => userDialogRef.current?.showModal()}
-              className="inline-flex items-center gap-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white px-3 py-2 text-sm font-medium cursor-pointer"
-            >
-              <UserPlus className="h-4 w-4" aria-hidden="true" />
-              Nový uživatel
-            </button>
+        <section className="space-y-8">
+          <div className="space-y-4">
+            <div className="flex items-center justify-between">
+              <h2 className="font-semibold">Uživatelé ({users.length})</h2>
+              <button
+                type="button"
+                onClick={() => userDialogRef.current?.showModal()}
+                className="inline-flex items-center gap-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white px-3 py-2 text-sm font-medium cursor-pointer"
+              >
+                <UserPlus className="h-4 w-4" aria-hidden="true" />
+                Nový uživatel
+              </button>
+            </div>
+
+            <div className="overflow-x-auto rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
+              <table className="w-full text-sm text-left">
+                <thead className="border-b border-slate-200 dark:border-slate-800 text-xs uppercase text-slate-500">
+                  <tr>
+                    <th className="px-4 py-3 font-medium">Jméno</th>
+                    <th className="px-4 py-3 font-medium">E-mail</th>
+                    <th className="px-4 py-3 font-medium">Role</th>
+                    <th className="px-4 py-3 font-medium">Složka na NASu</th>
+                    <th className="px-4 py-3 font-medium">Stav</th>
+                    <th className="px-4 py-3 font-medium text-right">Akce</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {users.map((u) => (
+                    <tr key={u.id}>
+                      <td className="px-4 py-3 font-medium">
+                        <span className="inline-flex items-center gap-2.5">
+                          <span className="h-8 w-8 shrink-0 rounded-full bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-100 text-[11px] font-semibold flex items-center justify-center overflow-hidden">
+                            {u.avatarUrl ? (
+                              <img src={u.avatarUrl} alt={u.fullName} className="h-full w-full object-cover" />
+                            ) : (
+                              u.fullName
+                                .split(/\s+/)
+                                .filter(Boolean)
+                                .slice(0, 2)
+                                .map((p) => p[0]?.toUpperCase() ?? '')
+                                .join('') || 'U'
+                            )}
+                          </span>
+                          <span>{u.fullName}</span>
+                        </span>
+                      </td>
+                      <td className="px-4 py-3 text-slate-500">{u.email}</td>
+                      <td className="px-4 py-3">
+                        <select
+                          value={u.role}
+                          onChange={(e) => updateUser(u.id, { role: e.target.value as UserRole })}
+                          className="rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-1 text-xs"
+                        >
+                          {roles.map((r) => (
+                            <option key={r.id} value={r.slug}>
+                              {r.name}
+                            </option>
+                          ))}
+                          {!roles.some((r) => r.slug === u.role) && (
+                            <option value={u.role}>{u.role}</option>
+                          )}
+                        </select>
+                      </td>
+                      <td className="px-4 py-3">
+                        <select
+                          value={u.nasFolder ?? ''}
+                          onChange={(e) => updateUser(u.id, { nasFolder: e.target.value || null })}
+                          className="rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-1 text-xs max-w-[160px]"
+                        >
+                          <option value="">(výchozí)</option>
+                          {nasFolders.map((dir) => (
+                            <option key={dir} value={dir}>
+                              {dir}
+                            </option>
+                          ))}
+                          {u.nasFolder && !nasFolders.includes(u.nasFolder) && (
+                            <option value={u.nasFolder}>{u.nasFolder}</option>
+                          )}
+                        </select>
+                      </td>
+                      <td className="px-4 py-3">
+                        <button
+                          type="button"
+                          onClick={() => updateUser(u.id, { isActive: !u.isActive })}
+                          className={`rounded-full px-2.5 py-0.5 text-xs font-medium cursor-pointer ${
+                            u.isActive
+                              ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                              : 'bg-slate-200 text-slate-600 dark:bg-slate-800 dark:text-slate-400'
+                          }`}
+                        >
+                          {u.isActive ? 'Aktivní' : 'Neaktivní'}
+                        </button>
+                      </td>
+                      <td className="px-4 py-3">
+                        <div className="flex items-center justify-end gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => openEditUser(u)}
+                            className="inline-flex items-center gap-1 rounded-md border border-slate-300 dark:border-slate-700 px-2 py-1 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                          >
+                            <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                            Upravit
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteUser(u)}
+                            className="p-1.5 rounded-md text-red-500 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
+                            title="Smazat uživatele"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </div>
 
-          <div className="overflow-x-auto rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
-            <table className="w-full text-sm text-left">
-              <thead className="border-b border-slate-200 dark:border-slate-800 text-xs uppercase text-slate-500">
-                <tr>
-                  <th className="px-4 py-3 font-medium">Jméno</th>
-                  <th className="px-4 py-3 font-medium">E-mail</th>
-                  <th className="px-4 py-3 font-medium">Role</th>
-                  <th className="px-4 py-3 font-medium">Stav</th>
-                  <th className="px-4 py-3 font-medium text-right">Akce</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                {users.map((u) => (
-                  <tr key={u.id}>
-                    <td className="px-4 py-3 font-medium">
-                      <span className="inline-flex items-center gap-2.5">
-                        <span className="h-8 w-8 shrink-0 rounded-full bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-100 text-[11px] font-semibold flex items-center justify-center overflow-hidden">
-                          {u.avatarUrl ? (
-                            <img src={u.avatarUrl} alt={u.fullName} className="h-full w-full object-cover" />
-                          ) : (
-                            u.fullName
-                              .split(/\s+/)
-                              .filter(Boolean)
-                              .slice(0, 2)
-                              .map((p) => p[0]?.toUpperCase() ?? '')
-                              .join('') || 'U'
+          <div className="space-y-4">
+            <div className="flex items-center justify-between">
+              <div>
+                <h2 className="font-semibold flex items-center gap-2">
+                  <KeyRound className="h-4 w-4 text-blue-600" aria-hidden="true" />
+                  Vlastní role a oprávnění funkcí ({roles.length})
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Vytvářej si vlastní role, pojmenuj je podle potřeby a urči, které moduly a funkce mají uživatelé v dané roli dostupné.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={openNewRole}
+                className="inline-flex items-center gap-2 rounded-lg bg-slate-900 dark:bg-slate-100 hover:bg-slate-800 dark:hover:bg-white text-white dark:text-slate-900 px-3 py-2 text-sm font-medium cursor-pointer"
+              >
+                <Plus className="h-4 w-4" aria-hidden="true" />
+                Nová role
+              </button>
+            </div>
+
+            <div className="grid gap-3 md:grid-cols-2">
+              {roles.map((r) => (
+                <div
+                  key={r.id}
+                  className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 flex flex-col justify-between gap-3"
+                >
+                  <div>
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <h3 className="font-semibold text-sm">{r.name}</h3>
+                          {r.isSystem && (
+                            <span className="rounded-full bg-blue-100 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300 px-2 py-0.5 text-[10px] font-medium">
+                              Systémová
+                            </span>
                           )}
-                        </span>
-                        <span>{u.fullName}</span>
+                        </div>
+                        {r.description && (
+                          <p className="text-xs text-slate-500 mt-1">{r.description}</p>
+                        )}
+                      </div>
+                      <span className="text-xs text-slate-400 whitespace-nowrap">
+                        {r.userCount ?? 0} uživ.
                       </span>
-                    </td>
-                    <td className="px-4 py-3 text-slate-500">{u.email}</td>
-                    <td className="px-4 py-3">
-                      <select
-                        value={u.role}
-                        onChange={(e) => updateUser(u.id, { role: e.target.value as UserRole })}
-                        className="rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-1 text-xs"
-                      >
-                        <option value="admin">Admin</option>
-                        <option value="dispatcher">Dispečink</option>
-                        <option value="technician">Technik</option>
-                        <option value="accountant">Účetní</option>
-                        <option value="external">Externí</option>
-                      </select>
-                    </td>
-                    <td className="px-4 py-3">
+                    </div>
+                    <div className="flex flex-wrap gap-1.5 mt-3">
+                      {r.isSystem ? (
+                        <span className="rounded-md bg-slate-100 dark:bg-slate-800 px-2 py-0.5 text-[11px] text-slate-600 dark:text-slate-300">
+                          Všechny funkce povoleny
+                        </span>
+                      ) : r.permissions.length === 0 ? (
+                        <span className="text-xs text-slate-400">Žádné povolené funkce</span>
+                      ) : (
+                        r.permissions.map((perm) => {
+                          const label = APP_PERMISSIONS.find((p) => p.key === perm)?.label ?? perm;
+                          return (
+                            <span
+                              key={perm}
+                              className="rounded-md bg-slate-100 dark:bg-slate-800 px-2 py-0.5 text-[11px] text-slate-700 dark:text-slate-300"
+                            >
+                              {label}
+                            </span>
+                          );
+                        })
+                      )}
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-end gap-1.5 pt-2 border-t border-slate-100 dark:border-slate-800">
+                    <button
+                      type="button"
+                      onClick={() => openEditRole(r)}
+                      className="inline-flex items-center gap-1 rounded-md border border-slate-300 dark:border-slate-700 px-2.5 py-1 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                    >
+                      <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                      Upravit funkce
+                    </button>
+                    {!r.isSystem && (
                       <button
                         type="button"
-                        onClick={() => updateUser(u.id, { isActive: !u.isActive })}
-                        className={`rounded-full px-2.5 py-0.5 text-xs font-medium cursor-pointer ${
-                          u.isActive
-                            ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
-                            : 'bg-slate-200 text-slate-600 dark:bg-slate-800 dark:text-slate-400'
-                        }`}
+                        onClick={() => handleDeleteRole(r)}
+                        className="p-1.5 rounded-md text-red-500 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
+                        title="Smazat roli"
                       >
-                        {u.isActive ? 'Aktivní' : 'Neaktivní'}
+                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                       </button>
-                    </td>
-                    <td className="px-4 py-3">
-                      <div className="flex items-center justify-end gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => openEditUser(u)}
-                          className="inline-flex items-center gap-1 rounded-md border border-slate-300 dark:border-slate-700 px-2 py-1 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-                        >
-                          <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
-                          Upravit
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteUser(u)}
-                          className="p-1.5 rounded-md text-red-500 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
-                          title="Smazat uživatele"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
           </div>
         </section>
       )}
@@ -891,6 +1263,139 @@ export default function SettingsPage() {
                   <span>{modules.workproEnabled ? 'Zapnuto' : 'Vypnuto'}</span>
                 </label>
               </div>
+            </div>
+          </div>
+
+          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="font-semibold text-base">Účty fotobank (Creative Fabrica, Pexels, Unsplash…)</h2>
+                <p className="text-xs text-slate-500 mt-1">
+                  Přidej své placené nebo API fotobanky. API klíče se ukládají šifrovaně (AES-256) na serveru. Pro Creative Fabrica, Shutterstock, Adobe Stock a Freepik se v editoru zobrazí rychlý odkaz na tvůj účet.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={addStockAccount}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 dark:bg-blue-600 text-white px-3 py-1.5 text-xs font-medium cursor-pointer"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Přidat fotobanku
+              </button>
+            </div>
+
+            {stockAccounts.length === 0 ? (
+              <p className="text-xs text-slate-400 border border-dashed border-slate-200 dark:border-slate-700 rounded-xl p-4 text-center">
+                Zatím nemáš přidaný žádný účet fotobanky.
+              </p>
+            ) : (
+              <div className="space-y-3">
+                {stockAccounts.map((acc, idx) => (
+                  <div
+                    key={acc.id}
+                    className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950/40 p-3.5 space-y-2.5 text-xs"
+                  >
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <input
+                        value={acc.name}
+                        onChange={(e) =>
+                          setStockAccounts((prev) =>
+                            prev.map((x, i) => (i === idx ? { ...x, name: e.target.value } : x))
+                          )
+                        }
+                        placeholder="Název účtu"
+                        className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5"
+                      />
+                      <select
+                        value={acc.provider}
+                        onChange={(e) => {
+                          const p = e.target.value as StockAccountRow['provider'];
+                          const defaults: Record<StockAccountRow['provider'], string> = {
+                            creative_fabrica: 'https://www.creativefabrica.com/',
+                            shutterstock: 'https://www.shutterstock.com/',
+                            adobe_stock: 'https://stock.adobe.com/',
+                            freepik: 'https://www.freepik.com/',
+                            pexels: 'https://www.pexels.com/',
+                            unsplash: 'https://unsplash.com/',
+                            pixabay: 'https://pixabay.com/',
+                            custom: '',
+                          };
+                          setStockAccounts((prev) =>
+                            prev.map((x, i) =>
+                              i === idx ? { ...x, provider: p, portalUrl: x.portalUrl || defaults[p] } : x
+                            )
+                          );
+                        }}
+                        className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5"
+                      >
+                        <option value="creative_fabrica">Creative Fabrica</option>
+                        <option value="shutterstock">Shutterstock</option>
+                        <option value="adobe_stock">Adobe Stock</option>
+                        <option value="freepik">Freepik</option>
+                        <option value="pexels">Pexels (API)</option>
+                        <option value="unsplash">Unsplash (API)</option>
+                        <option value="pixabay">Pixabay (API)</option>
+                        <option value="custom">Vlastní fotobanka</option>
+                      </select>
+                      <input
+                        type="password"
+                        value={acc.apiKey ?? ''}
+                        onChange={(e) =>
+                          setStockAccounts((prev) =>
+                            prev.map((x, i) => (i === idx ? { ...x, apiKey: e.target.value } : x))
+                          )
+                        }
+                        placeholder={acc.hasApiKey ? 'API klíč uložen (vyplň jen pro změnu)' : 'API klíč / token (volitelné)'}
+                        className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5"
+                      />
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        value={acc.portalUrl}
+                        onChange={(e) =>
+                          setStockAccounts((prev) =>
+                            prev.map((x, i) => (i === idx ? { ...x, portalUrl: e.target.value } : x))
+                          )
+                        }
+                        placeholder="URL účtu / fotobanky (např. https://www.creativefabrica.com/)"
+                        className="flex-1 min-w-[200px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5"
+                      />
+                      <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={acc.enabled}
+                          onChange={(e) =>
+                            setStockAccounts((prev) =>
+                              prev.map((x, i) => (i === idx ? { ...x, enabled: e.target.checked } : x))
+                            )
+                          }
+                        />
+                        <span>Aktivní</span>
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => setStockAccounts((prev) => prev.filter((_, i) => i !== idx))}
+                        className="p-1.5 rounded-lg text-red-500 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
+                        title="Odebrat účet"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="flex justify-end">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => saveStockAccounts(stockAccounts)}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white px-4 py-2 text-xs font-semibold cursor-pointer"
+              >
+                <Save className="h-3.5 w-3.5" />
+                Uložit fotobanky
+              </button>
             </div>
           </div>
         </section>
@@ -1039,11 +1544,32 @@ export default function SettingsPage() {
                 onChange={(e) => setEditingUser({ ...editingUser, role: e.target.value as UserRole })}
                 className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2"
               >
-                <option value="admin">Admin</option>
-                <option value="dispatcher">Dispečink</option>
-                <option value="technician">Technik</option>
-                <option value="accountant">Účetní</option>
-                <option value="external">Externí</option>
+                {roles.map((r) => (
+                  <option key={r.id} value={r.slug}>
+                    {r.name}
+                  </option>
+                ))}
+                {!roles.some((r) => r.slug === editingUser.role) && (
+                  <option value={editingUser.role}>{editingUser.role}</option>
+                )}
+              </select>
+            </div>
+            <div>
+              <label className="block font-medium mb-1">Složka na NASu (/volume1/homes)</label>
+              <select
+                value={editingUser.nasFolder}
+                onChange={(e) => setEditingUser({ ...editingUser, nasFolder: e.target.value })}
+                className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2"
+              >
+                <option value="">(výchozí / sdílená)</option>
+                {nasFolders.map((dir) => (
+                  <option key={dir} value={dir}>
+                    {dir}
+                  </option>
+                ))}
+                {editingUser.nasFolder && !nasFolders.includes(editingUser.nasFolder) && (
+                  <option value={editingUser.nasFolder}>{editingUser.nasFolder}</option>
+                )}
               </select>
             </div>
             <div>
@@ -1129,11 +1655,26 @@ export default function SettingsPage() {
               onChange={(e) => setNewUser({ ...newUser, role: e.target.value as UserRole })}
               className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2"
             >
-              <option value="admin">Admin</option>
-              <option value="dispatcher">Dispečink</option>
-              <option value="technician">Technik</option>
-              <option value="accountant">Účetní</option>
-              <option value="external">Externí</option>
+              {roles.map((r) => (
+                <option key={r.id} value={r.slug}>
+                  {r.name}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="block font-medium mb-1">Složka na NASu (/volume1/homes)</label>
+            <select
+              value={newUser.nasFolder}
+              onChange={(e) => setNewUser({ ...newUser, nasFolder: e.target.value })}
+              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2"
+            >
+              <option value="">(výchozí / sdílená)</option>
+              {nasFolders.map((dir) => (
+                <option key={dir} value={dir}>
+                  {dir}
+                </option>
+              ))}
             </select>
           </div>
           <div className="flex justify-end gap-2 pt-2">
@@ -1153,6 +1694,90 @@ export default function SettingsPage() {
             </button>
           </div>
         </form>
+      </dialog>
+
+      {/* Dialog: Nová / úprava role */}
+      <dialog
+        ref={roleDialogRef}
+        className="m-auto w-full max-w-lg rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-6 text-slate-900 dark:text-slate-100 shadow-xl"
+      >
+        <h2 className="text-lg font-semibold mb-4">
+          {editingRole?.id ? 'Upravit roli a funkce' : 'Vytvořit novou roli'}
+        </h2>
+        {editingRole && (
+          <form onSubmit={handleSaveRole} className="space-y-4 text-sm">
+            <div>
+              <label className="block font-medium mb-1">Název role</label>
+              <input
+                required
+                minLength={2}
+                maxLength={60}
+                placeholder="např. Obchodník, Vedoucí, Host…"
+                value={editingRole.name}
+                onChange={(e) => setEditingRole({ ...editingRole, name: e.target.value })}
+                className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2"
+              />
+            </div>
+            <div>
+              <label className="block font-medium mb-1">Popis (volitelný)</label>
+              <input
+                maxLength={240}
+                placeholder="Stručný popis oprávnění této role"
+                value={editingRole.description}
+                onChange={(e) => setEditingRole({ ...editingRole, description: e.target.value })}
+                className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2"
+              />
+            </div>
+            <div className="space-y-3">
+              <p className="font-medium">Povolené funkce a moduly</p>
+              {editingRole.isSystem && (
+                <p className="text-xs text-blue-600 dark:text-blue-400">
+                  Systémová role Administrátor má vždy povolené všechny funkce.
+                </p>
+              )}
+              {(['Kancelář', 'Plánování', 'Správa'] as const).map((group) => (
+                <div key={group} className="rounded-xl border border-slate-200 dark:border-slate-800 p-3">
+                  <p className="text-xs font-semibold uppercase tracking-wide text-slate-500 mb-2">{group}</p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {APP_PERMISSIONS.filter((p) => p.group === group).map((perm) => {
+                      const checked = editingRole.isSystem || editingRole.permissions.includes(perm.key);
+                      return (
+                        <label
+                          key={perm.key}
+                          className={`flex items-center gap-2 text-xs ${editingRole.isSystem ? 'opacity-70' : 'cursor-pointer'}`}
+                        >
+                          <input
+                            type="checkbox"
+                            disabled={editingRole.isSystem}
+                            checked={checked}
+                            onChange={() => toggleRolePermission(perm.key)}
+                          />
+                          <span>{perm.label}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => roleDialogRef.current?.close()}
+                className="rounded-lg border border-slate-300 dark:border-slate-700 px-3 py-1.5 cursor-pointer"
+              >
+                Zrušit
+              </button>
+              <button
+                type="submit"
+                disabled={busy}
+                className="rounded-lg bg-blue-600 hover:bg-blue-700 text-white px-4 py-1.5 font-medium cursor-pointer"
+              >
+                {editingRole.id ? 'Uložit změny' : 'Vytvořit roli'}
+              </button>
+            </div>
+          </form>
+        )}
       </dialog>
     </AppShell>
   );

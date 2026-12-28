@@ -2,18 +2,49 @@
 CREATE EXTENSION IF NOT EXISTS "pgcrypto";
 CREATE EXTENSION IF NOT EXISTS "vector";
 
+CREATE TABLE IF NOT EXISTS roles (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  slug TEXT UNIQUE NOT NULL,
+  name TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  permissions JSONB NOT NULL DEFAULT '[]'::jsonb,
+  is_system BOOLEAN NOT NULL DEFAULT FALSE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 CREATE TABLE IF NOT EXISTS users (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   email TEXT UNIQUE NOT NULL,
   password_hash TEXT NOT NULL,
   full_name TEXT NOT NULL,
-  role TEXT NOT NULL DEFAULT 'technician'
-    CHECK (role IN ('admin', 'dispatcher', 'technician', 'accountant', 'external')),
+  role TEXT NOT NULL DEFAULT 'user',
   is_active BOOLEAN NOT NULL DEFAULT TRUE,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_url TEXT;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS nas_folder TEXT;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS language TEXT NOT NULL DEFAULT 'cs';
+ALTER TABLE users ALTER COLUMN role SET DEFAULT 'user';
+DO $$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conrelid = 'users'::regclass
+      AND contype = 'c'
+      AND pg_get_constraintdef(oid) ILIKE '%role%'
+  ) THEN
+    EXECUTE (
+      SELECT 'ALTER TABLE users DROP CONSTRAINT ' || quote_ident(conname)
+      FROM pg_constraint
+      WHERE conrelid = 'users'::regclass
+        AND contype = 'c'
+        AND pg_get_constraintdef(oid) ILIKE '%role%'
+      LIMIT 1
+    );
+  END IF;
+END $$;
 
 CREATE TABLE IF NOT EXISTS sessions (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -56,6 +87,8 @@ CREATE TABLE IF NOT EXISTS folders (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS idx_folders_parent_id ON folders(parent_id);
+ALTER TABLE folders ADD COLUMN IF NOT EXISTS nas_root TEXT;
+CREATE INDEX IF NOT EXISTS idx_folders_nas_root ON folders(nas_root);
 
 CREATE TABLE IF NOT EXISTS files (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -72,6 +105,8 @@ CREATE TABLE IF NOT EXISTS files (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS idx_files_folder_id ON files(folder_id);
+ALTER TABLE files ADD COLUMN IF NOT EXISTS nas_root TEXT;
+CREATE INDEX IF NOT EXISTS idx_files_nas_root ON files(nas_root);
 
 CREATE TABLE IF NOT EXISTS file_versions (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),

@@ -6,7 +6,9 @@ import * as fabric from 'fabric';
 import type { FileItem } from '@superoffice/shared';
 import { AppShell } from '@/components/AppShell';
 import { API_URL, apiFetch } from '@/lib/api';
+import { useI18n } from '@/lib/i18n';
 import { STUDIO_TEMPLATES, type StudioTemplateDef } from '@/lib/studioTemplates';
+import { STOCK_CATEGORIES, STOCK_PHOTOS, type StockCategory } from '@/lib/stockPhotos';
 import {
   Type,
   Square,
@@ -51,6 +53,12 @@ import {
   LayoutTemplate,
   Image as ImageIcon,
   Plus,
+  MousePointer2,
+  Brush,
+  Crop,
+  Eraser,
+  Check,
+  Printer,
 } from 'lucide-react';
 
 interface Preset {
@@ -62,9 +70,14 @@ interface Preset {
 }
 
 const PRESETS: Preset[] = [
-  { id: 'banner', label: 'Banner / Slide (1280×720)', width: 1280, height: 720, bg: '#0f172a' },
+  { id: 'a4-p', label: 'A4 na výšku (210×297 mm)', width: 794, height: 1123, bg: '#ffffff' },
+  { id: 'a4-l', label: 'A4 na šířku (297×210 mm)', width: 1123, height: 794, bg: '#ffffff' },
+  { id: 'a3-p', label: 'A3 na výšku (297×420 mm)', width: 1123, height: 1587, bg: '#ffffff' },
+  { id: 'a3-l', label: 'A3 na šířku (420×297 mm)', width: 1587, height: 1123, bg: '#ffffff' },
+  { id: 'a5-p', label: 'A5 na výšku (148×210 mm)', width: 559, height: 794, bg: '#ffffff' },
+  { id: 'a5-l', label: 'A5 na šířku (210×148 mm)', width: 794, height: 559, bg: '#ffffff' },
+  { id: 'banner', label: 'Prezentace / Slide (1280×720)', width: 1280, height: 720, bg: '#0f172a' },
   { id: 'square', label: 'Sociální sítě (1080×1080)', width: 1080, height: 1080, bg: '#ffffff' },
-  { id: 'flyer', label: 'Leták A4 (794×1123)', width: 794, height: 1123, bg: '#ffffff' },
   { id: 'card', label: 'Vizitka (1050×600)', width: 1050, height: 600, bg: '#1e293b' },
   { id: 'story', label: 'Story (1080×1920)', width: 1080, height: 1920, bg: '#eff6ff' },
 ];
@@ -99,11 +112,19 @@ interface LayerInfo {
 }
 
 export default function DesignStudioPage() {
+  const { t } = useI18n();
   const [canvasEl, setCanvasEl] = useState<HTMLCanvasElement | null>(null);
   const fabricRef = useRef<fabric.Canvas | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const nasOpenDialogRef = useRef<HTMLDialogElement>(null);
   const nasImgDialogRef = useRef<HTMLDialogElement>(null);
+  const exportDialogRef = useRef<HTMLDialogElement>(null);
+  const [exportFormat, setExportFormat] = useState<'png' | 'jpeg' | 'webp' | 'svg' | 'print'>('png');
+  const [exportScale, setExportScale] = useState<1 | 2 | 3>(2);
+  const [exportQuality, setExportQuality] = useState(0.92);
+  const [exportTransparent, setExportTransparent] = useState(false);
+  const [printScope, setPrintScope] = useState<'current' | 'all'>('all');
+  const [printCropMarks, setPrintCropMarks] = useState(false);
 
   const historyRef = useRef<string[]>([]);
   const historyIdxRef = useRef<number>(-1);
@@ -113,9 +134,51 @@ export default function DesignStudioPage() {
   const [preset, setPreset] = useState<Preset>(PRESETS[0]);
   const [bgColor, setBgColor] = useState(PRESETS[0].bg);
   const [zoom, setZoom] = useState(0.6);
-  const [leftTab, setLeftTab] = useState<'templates' | 'elements' | 'magic' | 'style' | 'layers'>('templates');
+  const [leftTab, setLeftTab] = useState<'templates' | 'elements' | 'photos' | 'magic' | 'style' | 'layers'>('templates');
+  const [drawerOpen, setDrawerOpen] = useState(true);
+  const [stockCategory, setStockCategory] = useState<StockCategory>('all');
+  const [stockQuery, setStockQuery] = useState('');
+  const [stockAccounts, setStockAccounts] = useState<
+    Array<{ id: string; name: string; provider: string; portalUrl: string; enabled: boolean; hasApiKey: boolean }>
+  >([]);
+  const [stockApiResults, setStockApiResults] = useState<Array<{ id: string; title: string; thumb: string; url: string }>>([]);
+  const [stockSearchBusy, setStockSearchBusy] = useState(false);
+
+  useEffect(() => {
+    apiFetch<{ accounts: Array<{ id: string; name: string; provider: string; portalUrl: string; enabled: boolean; hasApiKey: boolean }> }>(
+      '/settings/stock-accounts'
+    )
+      .then((r) => setStockAccounts(r.accounts.filter((a) => a.enabled)))
+      .catch(() => undefined);
+  }, []);
+
+  async function searchConnectedStock(accountId: string) {
+    const q = stockQuery.trim();
+    if (!q) return;
+    setStockSearchBusy(true);
+    try {
+      const res = await apiFetch<{ photos: Array<{ id: string; title: string; thumb: string; url: string }> }>(
+        `/stock/search?accountId=${encodeURIComponent(accountId)}&q=${encodeURIComponent(q)}`
+      );
+      setStockApiResults(res.photos);
+      if (res.photos.length === 0) {
+        setStatus({ kind: 'err', text: 'Fotobanka pro tento dotaz nenašla žádné obrázky.' });
+      }
+    } catch (err) {
+      setStatus({ kind: 'err', text: err instanceof Error ? err.message : 'Vyhledávání ve fotobance selhalo.' });
+    } finally {
+      setStockSearchBusy(false);
+    }
+  }
   const [wandTolerance, setWandTolerance] = useState(45);
   const [wandTargetColor, setWandTargetColor] = useState('#ffffff');
+  const [toolMode, setToolMode] = useState<'select' | 'draw' | 'crop'>('select');
+  const [brushColor, setBrushColor] = useState('#2563eb');
+  const [brushSize, setBrushSize] = useState(8);
+  const [cropAspect, setCropAspect] = useState<'free' | '1:1' | '4:3' | '16:9'>('free');
+  const cropRectRef = useRef<fabric.Rect | null>(null);
+  const cropTargetRef = useRef<fabric.FabricImage | null>(null);
+  const [bgEraseBusy, setBgEraseBusy] = useState(false);
   const [aiPrompt, setAiPrompt] = useState('');
   const [aiGenPrompt, setAiGenPrompt] = useState('');
   const [aiGenBusy, setAiGenBusy] = useState(false);
@@ -131,6 +194,12 @@ export default function DesignStudioPage() {
 
   const [selectedColor, setSelectedColor] = useState('#2563eb');
   const [selectedOpacity, setSelectedOpacity] = useState(1);
+  const [selectedBlendMode, setSelectedBlendMode] = useState<string>('source-over');
+  const [shadowBlur, setShadowBlur] = useState(24);
+  const [shadowOffsetX, setShadowOffsetX] = useState(0);
+  const [shadowOffsetY, setShadowOffsetY] = useState(12);
+  const [shadowColor, setShadowColor] = useState('#0f172a');
+  const [shadowEnabled, setShadowEnabled] = useState(false);
   const [selectedFont, setSelectedFont] = useState(FONTS[0].value);
   const [selectedFontSize, setSelectedFontSize] = useState(48);
   const [hasSelection, setHasSelection] = useState(false);
@@ -423,15 +492,25 @@ export default function DesignStudioPage() {
   async function addImageFromDataUrl(dataUrl: string) {
     const canvas = fabricRef.current;
     if (!canvas) return;
-    const img = await fabric.FabricImage.fromURL(dataUrl);
-    const scale = Math.min((preset.width * 0.55) / (img.width || 1), (preset.height * 0.55) / (img.height || 1), 1);
-    img.scale(scale);
-    img.set({ left: 100, top: 100 });
-    canvas.add(img);
-    canvas.setActiveObject(img);
-    canvas.renderAll();
-    syncLayers(canvas);
-    pushHistory(canvas);
+    try {
+      const isExternal = /^https?:\/\//i.test(dataUrl);
+      const img = isExternal
+        ? await fabric.FabricImage.fromURL(dataUrl, { crossOrigin: 'anonymous' })
+        : await fabric.FabricImage.fromURL(dataUrl);
+      const scale = Math.min((preset.width * 0.55) / (img.width || 1), (preset.height * 0.55) / (img.height || 1), 1);
+      img.scale(scale);
+      img.set({ left: 100, top: 100 });
+      canvas.add(img);
+      canvas.setActiveObject(img);
+      canvas.renderAll();
+      syncLayers(canvas);
+      pushHistory(canvas);
+    } catch (err) {
+      setStatus({
+        kind: 'err',
+        text: err instanceof Error ? `Obrázek nelze načíst: ${err.message}` : 'Obrázek nelze načíst.',
+      });
+    }
   }
 
   function handleLocalImage(file: File | undefined) {
@@ -545,6 +624,44 @@ export default function DesignStudioPage() {
     pushHistory(canvas);
   }
 
+  function moveLayerByIndex(index: number, dir: 'up' | 'down' | 'front' | 'back') {
+    const canvas = fabricRef.current;
+    if (!canvas) return;
+    const objs = canvas.getObjects();
+    const target = objs[index];
+    if (!target) return;
+    canvas.setActiveObject(target);
+    if (dir === 'up') canvas.bringObjectForward(target);
+    else if (dir === 'down') canvas.sendObjectBackwards(target);
+    else if (dir === 'front') canvas.bringObjectToFront(target);
+    else canvas.sendObjectToBack(target);
+    canvas.renderAll();
+    syncLayers(canvas);
+    pushHistory(canvas);
+  }
+
+  function deleteLayerByIndex(index: number) {
+    const canvas = fabricRef.current;
+    if (!canvas) return;
+    const target = canvas.getObjects()[index];
+    if (!target) return;
+    canvas.remove(target);
+    canvas.discardActiveObject();
+    canvas.renderAll();
+    syncLayers(canvas);
+    pushHistory(canvas);
+  }
+
+  function applyBlendMode(mode: string) {
+    const canvas = fabricRef.current;
+    const active = canvas?.getActiveObject();
+    if (!canvas || !active) return;
+    active.set({ globalCompositeOperation: mode as GlobalCompositeOperation });
+    setSelectedBlendMode(mode);
+    canvas.renderAll();
+    pushHistory(canvas);
+  }
+
   function deleteSelected() {
     const canvas = fabricRef.current;
     const active = canvas?.getActiveObject();
@@ -585,6 +702,201 @@ export default function DesignStudioPage() {
     a.download = `${title.trim() || 'navrh'}.svg`;
     a.click();
     URL.revokeObjectURL(url);
+  }
+
+  async function renderAllPagesForExport(multiplier: number): Promise<Array<{ name: string; width: number; height: number; dataUrl: string }>> {
+    const canvas = fabricRef.current;
+    if (!canvas) return [];
+    canvas.discardActiveObject();
+    canvas.renderAll();
+
+    const currentSnapshot = JSON.stringify(canvas.toJSON());
+    const targetPages =
+      printScope === 'all'
+        ? pages.map((p) =>
+            p.id === activePageId
+              ? { ...p, json: currentSnapshot, width: canvas.width || p.width, height: canvas.height || p.height, bg: bgColor }
+              : p
+          )
+        : [
+            {
+              id: activePageId,
+              name: pages.find((p) => p.id === activePageId)?.name ?? 'Stránka 1',
+              json: currentSnapshot,
+              width: canvas.width || preset.width,
+              height: canvas.height || preset.height,
+              bg: bgColor,
+            },
+          ];
+
+    const results: Array<{ name: string; width: number; height: number; dataUrl: string }> = [];
+    for (const p of targetPages) {
+      const el = document.createElement('canvas');
+      el.width = p.width;
+      el.height = p.height;
+      const tmp = new fabric.StaticCanvas(el, { width: p.width, height: p.height, backgroundColor: p.bg });
+      if (p.json) {
+        await tmp.loadFromJSON(JSON.parse(p.json));
+      }
+      tmp.backgroundColor = p.bg;
+      tmp.renderAll();
+      results.push({
+        name: p.name,
+        width: p.width,
+        height: p.height,
+        dataUrl: tmp.toDataURL({ format: 'png', multiplier }),
+      });
+      tmp.dispose();
+    }
+    return results;
+  }
+
+  async function executeAdvancedExport() {
+    const canvas = fabricRef.current;
+    if (!canvas) return;
+    setBusy(true);
+    try {
+      const safeTitle = (title.trim() || 'navrh').replace(/[^\w\-áčďéěíňóřšťúůýžÁČĎÉĚÍŇÓŘŠŤÚŮÝŽ ]+/g, '');
+      if (exportFormat === 'svg') {
+        handleDownloadSvg();
+        setStatus({ kind: 'ok', text: `Exportován vektorový soubor ${safeTitle}.svg.` });
+        exportDialogRef.current?.close();
+        return;
+      }
+
+      if (exportFormat === 'print') {
+        const rendered = await renderAllPagesForExport(exportScale);
+        if (rendered.length === 0) return;
+        const win = window.open('', '_blank', 'width=1024,height=768');
+        if (!win) {
+          setStatus({ kind: 'err', text: 'Prohlížeč zablokoval tiskové okno (povol vyskakovací okna).' });
+          return;
+        }
+        const first = rendered[0];
+        const margin = printCropMarks ? '12mm' : '0';
+        const pagesHtml = rendered
+          .map(
+            (pg) => `
+            <div class="print-page">
+              ${printCropMarks ? '<div class="crop-marks"></div>' : ''}
+              <img src="${pg.dataUrl}" alt="${pg.name}" />
+            </div>`
+          )
+          .join('');
+        win.document.write(`<!doctype html>
+<html lang="cs">
+<head>
+  <meta charset="utf-8" />
+  <title>${safeTitle} – Tisk / PDF</title>
+  <style>
+    @page { size: ${first.width}px ${first.height}px; margin: 0; }
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 0; background: #e2e8f0; font-family: system-ui, sans-serif; }
+    .print-page {
+      position: relative;
+      width: ${first.width}px;
+      height: ${first.height}px;
+      margin: 0 auto;
+      background: #fff;
+      padding: ${margin};
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      page-break-after: always;
+    }
+    .print-page:last-child { page-break-after: auto; }
+    .print-page img { width: 100%; height: 100%; object-fit: contain; display: block; }
+    .crop-marks {
+      position: absolute; inset: 4mm;
+      border: 1px dashed rgba(15, 23, 42, 0.55);
+      pointer-events: none;
+    }
+    .print-toolbar {
+      position: fixed;
+      top: 0; left: 0; right: 0;
+      z-index: 9999;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 18px;
+      background: #0f172a;
+      color: #ffffff;
+      box-shadow: 0 4px 20px rgba(0,0,0,0.25);
+      font-size: 13px;
+    }
+    .print-toolbar button {
+      border: 0;
+      border-radius: 8px;
+      padding: 8px 14px;
+      font-weight: 600;
+      font-size: 13px;
+      cursor: pointer;
+    }
+    .btn-print { background: #4f46e5; color: #fff; }
+    .btn-print:hover { background: #4338ca; }
+    .btn-close { background: #dc2626; color: #fff; }
+    .btn-close:hover { background: #b91c1c; }
+    .pages-wrap { padding-top: 64px; }
+    @media print {
+      body { background: #fff; }
+      .print-toolbar { display: none !important; }
+      .pages-wrap { padding-top: 0 !important; }
+      .print-page { margin: 0; box-shadow: none; }
+    }
+  </style>
+</head>
+<body>
+  <div class="print-toolbar">
+    <span><strong>${safeTitle}</strong> (${rendered.length} str.)</span>
+    <div style="display:flex;gap:8px;">
+      <button type="button" class="btn-print" onclick="window.print()">Tisknout / PDF</button>
+      <button type="button" class="btn-close" onclick="window.close(); history.back();">✕ Zavřít</button>
+    </div>
+  </div>
+  <div class="pages-wrap">
+    ${pagesHtml}
+  </div>
+  <script>window.onload = function() { setTimeout(function() { window.print(); }, 250); }; window.addEventListener('keydown', function(e) { if (e.key === 'Escape') { window.close(); } });</script>
+</body>
+</html>`);
+        win.document.close();
+        setStatus({ kind: 'ok', text: `Otevřeno tiskové okno (${rendered.length} str., ${exportScale * 100}% rozlišení).` });
+        exportDialogRef.current?.close();
+        return;
+      }
+
+      canvas.discardActiveObject();
+      const origBg = canvas.backgroundColor;
+      if (exportTransparent && (exportFormat === 'png' || exportFormat === 'webp')) {
+        canvas.backgroundColor = '';
+      }
+      canvas.renderAll();
+
+      const dataUrl = canvas.toDataURL({
+        format: exportFormat,
+        multiplier: exportScale,
+        quality: exportFormat === 'png' ? 1 : exportQuality,
+      });
+
+      if (exportTransparent && (exportFormat === 'png' || exportFormat === 'webp')) {
+        canvas.backgroundColor = origBg;
+        canvas.renderAll();
+      }
+
+      const ext = exportFormat === 'jpeg' ? 'jpg' : exportFormat;
+      const resTag = exportScale === 3 ? '300dpi' : exportScale === 2 ? '150dpi' : '72dpi';
+      const a = document.createElement('a');
+      a.href = dataUrl;
+      a.download = `${safeTitle}-${resTag}.${ext}`;
+      a.click();
+      setStatus({ kind: 'ok', text: `Soubor ${safeTitle}-${resTag}.${ext} byl stažen.` });
+      exportDialogRef.current?.close();
+    } catch (err) {
+      setStatus({ kind: 'err', text: err instanceof Error ? `Export selhal: ${err.message}` : 'Export selhal.' });
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function handleSaveProjectToNas() {
@@ -749,7 +1061,7 @@ export default function DesignStudioPage() {
     );
   }
 
-  function applyImageFilter(kind: 'enhance' | 'grayscale' | 'sepia' | 'contrast' | 'blur' | 'invert' | 'reset') {
+  function applyImageFilter(kind: 'enhance' | 'grayscale' | 'sepia' | 'contrast' | 'blur' | 'invert' | 'pixelate' | 'sharpen' | 'reset') {
     const canvas = fabricRef.current;
     const img = getActiveImage();
     if (!canvas || !img) return;
@@ -772,11 +1084,279 @@ export default function DesignStudioPage() {
       img.filters = [new F.Blur({ blur: 0.28 })];
     } else if (kind === 'invert') {
       img.filters = [new F.Invert()];
+    } else if (kind === 'pixelate') {
+      img.filters = [new F.Pixelate({ blocksize: 10 })];
+    } else if (kind === 'sharpen') {
+      img.filters = [
+        new F.Convolute({
+          matrix: [0, -1, 0, -1, 5, -1, 0, -1, 0],
+        }),
+      ];
     }
     img.applyFilters();
     canvas.renderAll();
     pushHistory(canvas);
-    setStatus({ kind: 'ok', text: kind === 'reset' ? 'Filtry byly resetovány.' : 'AI efekt byl aplikován.' });
+    setStatus({ kind: 'ok', text: kind === 'reset' ? 'Filtry byly resetovány.' : 'Efekt byl aplikován.' });
+  }
+
+  // ===== Kreslení štětcem (volná ruka) =====
+  useEffect(() => {
+    const canvas = fabricRef.current;
+    if (!canvas) return;
+    if (toolMode === 'draw') {
+      const brush = new fabric.PencilBrush(canvas);
+      brush.color = brushColor;
+      brush.width = brushSize;
+      canvas.freeDrawingBrush = brush;
+      canvas.isDrawingMode = true;
+    } else {
+      canvas.isDrawingMode = false;
+    }
+    canvas.renderAll();
+  }, [toolMode, brushColor, brushSize]);
+
+  // ===== Interaktivní ořez (Crop) vybraného obrázku =====
+  function cancelCrop() {
+    const canvas = fabricRef.current;
+    if (canvas && cropRectRef.current) {
+      canvas.remove(cropRectRef.current);
+      cropRectRef.current = null;
+    }
+    if (cropTargetRef.current && canvas) {
+      cropTargetRef.current.set({ selectable: true, evented: true });
+      canvas.setActiveObject(cropTargetRef.current);
+    }
+    cropTargetRef.current = null;
+    setToolMode('select');
+    canvas?.renderAll();
+  }
+
+  function startCropMode(aspect: 'free' | '1:1' | '4:3' | '16:9' = cropAspect) {
+    const canvas = fabricRef.current;
+    const img = getActiveImage();
+    if (!canvas || !img) {
+      setStatus({ kind: 'err', text: 'Nejdřív vyber obrázek, který chceš oříznout.' });
+      return;
+    }
+    if (cropRectRef.current) {
+      canvas.remove(cropRectRef.current);
+      cropRectRef.current = null;
+    }
+    setCropAspect(aspect);
+    setToolMode('crop');
+    cropTargetRef.current = img;
+
+    const bounds = img.getBoundingRect();
+    let w = bounds.width * 0.8;
+    let h = bounds.height * 0.8;
+    if (aspect === '1:1') {
+      const s = Math.min(w, h);
+      w = s;
+      h = s;
+    } else if (aspect === '4:3') {
+      h = Math.min(h, (w * 3) / 4);
+      w = (h * 4) / 3;
+    } else if (aspect === '16:9') {
+      h = Math.min(h, (w * 9) / 16);
+      w = (h * 16) / 9;
+    }
+
+    const rect = new fabric.Rect({
+      left: bounds.left + (bounds.width - w) / 2,
+      top: bounds.top + (bounds.height - h) / 2,
+      width: Math.max(24, w),
+      height: Math.max(24, h),
+      fill: 'rgba(37, 99, 235, 0.14)',
+      stroke: '#2563eb',
+      strokeWidth: 2,
+      strokeDashArray: [8, 5],
+      cornerColor: '#2563eb',
+      cornerStyle: 'circle',
+      cornerSize: 12,
+      transparentCorners: false,
+      hasRotatingPoint: false,
+      lockRotation: true,
+    });
+    img.set({ selectable: false, evented: false });
+    cropRectRef.current = rect;
+    canvas.add(rect);
+    canvas.setActiveObject(rect);
+    canvas.renderAll();
+  }
+
+  async function applyCrop() {
+    const canvas = fabricRef.current;
+    const rect = cropRectRef.current;
+    const img = cropTargetRef.current;
+    if (!canvas || !rect || !img) {
+      setStatus({ kind: 'err', text: 'Nejdřív spusť režim ořezu na vybraném obrázku.' });
+      return;
+    }
+
+    try {
+      const imgBounds = img.getBoundingRect();
+      const rectBounds = rect.getBoundingRect();
+
+      const ix = Math.max(imgBounds.left, rectBounds.left);
+      const iy = Math.max(imgBounds.top, rectBounds.top);
+      const ir = Math.min(imgBounds.left + imgBounds.width, rectBounds.left + rectBounds.width);
+      const ib = Math.min(imgBounds.top + imgBounds.height, rectBounds.top + rectBounds.height);
+      const cw = Math.max(10, ir - ix);
+      const ch = Math.max(10, ib - iy);
+
+      const scaleX = img.scaleX || 1;
+      const scaleY = img.scaleY || 1;
+      const srcEl = img.getElement() as HTMLImageElement | HTMLCanvasElement;
+      const natW = (srcEl as HTMLImageElement).naturalWidth || srcEl.width || img.width || 1;
+      const natH = (srcEl as HTMLImageElement).naturalHeight || srcEl.height || img.height || 1;
+      const ratioX = natW / (img.width || natW);
+      const ratioY = natH / (img.height || natH);
+
+      const sx = Math.max(0, Math.round(((ix - imgBounds.left) / scaleX) * ratioX));
+      const sy = Math.max(0, Math.round(((iy - imgBounds.top) / scaleY) * ratioY));
+      const sw = Math.max(1, Math.min(natW - sx, Math.round((cw / scaleX) * ratioX)));
+      const sh = Math.max(1, Math.min(natH - sy, Math.round((ch / scaleY) * ratioY)));
+
+      const off = document.createElement('canvas');
+      off.width = sw;
+      off.height = sh;
+      const ctx = off.getContext('2d');
+      if (!ctx) return;
+      ctx.drawImage(srcEl, sx, sy, sw, sh, 0, 0, sw, sh);
+
+      const croppedUrl = off.toDataURL('image/png');
+      const newImg = await fabric.FabricImage.fromURL(croppedUrl, { crossOrigin: 'anonymous' });
+      newImg.set({
+        left: ix,
+        top: iy,
+        scaleX: cw / (newImg.width || 1),
+        scaleY: ch / (newImg.height || 1),
+      });
+
+      canvas.remove(rect);
+      canvas.remove(img);
+      cropRectRef.current = null;
+      cropTargetRef.current = null;
+
+      canvas.add(newImg);
+      canvas.setActiveObject(newImg);
+      setToolMode('select');
+      canvas.renderAll();
+      syncLayers(canvas);
+      pushHistory(canvas);
+      setStatus({ kind: 'ok', text: `Obrázek oříznut na ${sw} × ${sh} px.` });
+    } catch (err) {
+      cancelCrop();
+      setStatus({
+        kind: 'err',
+        text:
+          err instanceof Error
+            ? `Ořez selhal (zkus obrázek znovu vložit): ${err.message}`
+            : 'Ořez obrázku selhal.',
+      });
+    }
+  }
+
+  // ===== Smart Background Erase (Flood-fill z okrajů + vyhlazení hran) =====
+  async function runSmartBackgroundErase() {
+    const img = getActiveImage();
+    if (!img) {
+      setStatus({ kind: 'err', text: 'Nejdřív vyber obrázek pro odstranění pozadí.' });
+      return;
+    }
+    setBgEraseBusy(true);
+    try {
+      const tol = wandTolerance;
+      await replaceImagePixels(
+        img,
+        (data, w, h) => {
+          // Vzorkujeme barvu pozadí ze 4 rohů a okrajů
+          const samples: Array<[number, number, number]> = [];
+          const sampleStep = Math.max(1, Math.floor(Math.min(w, h) / 16));
+          for (let x = 0; x < w; x += sampleStep) {
+            for (const y of [0, h - 1]) {
+              const i = (y * w + x) * 4;
+              if (data[i + 3] > 20) samples.push([data[i], data[i + 1], data[i + 2]]);
+            }
+          }
+          for (let y = 0; y < h; y += sampleStep) {
+            for (const x of [0, w - 1]) {
+              const i = (y * w + x) * 4;
+              if (data[i + 3] > 20) samples.push([data[i], data[i + 1], data[i + 2]]);
+            }
+          }
+          if (samples.length === 0) return;
+
+          const avg = samples.reduce(
+            (acc, s) => [acc[0] + s[0], acc[1] + s[1], acc[2] + s[2]],
+            [0, 0, 0]
+          );
+          const tr = Math.round(avg[0] / samples.length);
+          const tg = Math.round(avg[1] / samples.length);
+          const tb = Math.round(avg[2] / samples.length);
+
+          const tolSq = tol * tol * 3;
+          const softTolSq = (tol + 18) * (tol + 18) * 3;
+          const total = w * h;
+          const visited = new Uint8Array(total);
+          const queue = new Int32Array(total);
+          let head = 0;
+          let tail = 0;
+
+          const colorDistSq = (idx: number) => {
+            const o = idx * 4;
+            const dr = data[o] - tr;
+            const dg = data[o + 1] - tg;
+            const db = data[o + 2] - tb;
+            return dr * dr + dg * dg + db * db;
+          };
+
+          const enqueue = (idx: number) => {
+            if (idx < 0 || idx >= total || visited[idx]) return;
+            const o = idx * 4;
+            if (data[o + 3] <= 5) {
+              visited[idx] = 1;
+              return;
+            }
+            if (colorDistSq(idx) <= softTolSq) {
+              visited[idx] = 1;
+              queue[tail++] = idx;
+            }
+          };
+
+          for (let x = 0; x < w; x++) {
+            enqueue(x);
+            enqueue((h - 1) * w + x);
+          }
+          for (let y = 0; y < h; y++) {
+            enqueue(y * w);
+            enqueue(y * w + (w - 1));
+          }
+
+          while (head < tail) {
+            const idx = queue[head++];
+            const o = idx * 4;
+            const dSq = colorDistSq(idx);
+            if (dSq <= tolSq) {
+              data[o + 3] = 0;
+            } else {
+              const ratio = (Math.sqrt(dSq) - Math.sqrt(tolSq)) / (Math.sqrt(softTolSq) - Math.sqrt(tolSq));
+              data[o + 3] = Math.round(data[o + 3] * Math.max(0, Math.min(1, ratio)));
+            }
+
+            const x = idx % w;
+            const y = (idx - x) / w;
+            if (x > 0) enqueue(idx - 1);
+            if (x < w - 1) enqueue(idx + 1);
+            if (y > 0) enqueue(idx - w);
+            if (y < h - 1) enqueue(idx + w);
+          }
+        },
+        'Pozadí bylo odstraněno (flood-fill z okrajů zachová vnitřní barvy).'
+      );
+    } finally {
+      setBgEraseBusy(false);
+    }
   }
 
   function centerActiveObject() {
@@ -1044,24 +1624,47 @@ export default function DesignStudioPage() {
     });
   }
 
-  function toggleImageShadow() {
+  function applyShadowToActive(
+    enabled: boolean,
+    color = shadowColor,
+    blur = shadowBlur,
+    offsetX = shadowOffsetX,
+    offsetY = shadowOffsetY
+  ) {
     const canvas = fabricRef.current;
-    const img = getActiveImage();
-    if (!canvas || !img) return;
-    if (img.shadow) {
-      img.shadow = null;
-      setAiFeedback({ kind: 'ok', text: 'Stín odebrán.' });
+    const obj = canvas?.getActiveObject();
+    if (!canvas || !obj) {
+      setStatus({ kind: 'err', text: 'Nejdřív vyber objekt na plátně.' });
+      return;
+    }
+    setShadowEnabled(enabled);
+    if (!enabled) {
+      obj.set({ shadow: null });
     } else {
-      img.shadow = new fabric.Shadow({
-        color: 'rgba(15, 23, 42, 0.35)',
-        blur: 28,
-        offsetX: 0,
-        offsetY: 14,
+      const [r, g, b] = hexToRgb(color);
+      obj.set({
+        shadow: new fabric.Shadow({
+          color: `rgba(${r}, ${g}, ${b}, 0.42)`,
+          blur,
+          offsetX,
+          offsetY,
+        }),
       });
-      setAiFeedback({ kind: 'ok', text: 'Přidán měkký stín.' });
     }
     canvas.renderAll();
     pushHistory(canvas);
+  }
+
+  function toggleImageShadow() {
+    const canvas = fabricRef.current;
+    const obj = canvas?.getActiveObject();
+    if (!canvas || !obj) {
+      setStatus({ kind: 'err', text: 'Nejdřív vyber objekt na plátně.' });
+      return;
+    }
+    const next = !obj.shadow;
+    applyShadowToActive(next);
+    setAiFeedback({ kind: 'ok', text: next ? 'Přidán stín k vybranému objektu.' : 'Stín odebrán.' });
   }
 
   function transformActiveImage(action: 'flipX' | 'flipY' | 'rot90') {
@@ -1114,13 +1717,34 @@ export default function DesignStudioPage() {
     }
   }
 
+  function serializeCanvasSafe(canvas: fabric.Canvas): string {
+    canvas.discardActiveObject();
+    canvas.renderAll();
+    const obj = canvas.toJSON() as Record<string, unknown>;
+    obj.background = canvas.backgroundColor || bgColor || '#ffffff';
+    return JSON.stringify(obj);
+  }
+
+  async function restoreCanvasSafe(canvas: fabric.Canvas, jsonStr: string | null, fallbackBg: string) {
+    if (jsonStr) {
+      const parsed = JSON.parse(jsonStr) as Record<string, unknown>;
+      await canvas.loadFromJSON(parsed);
+      canvas.backgroundColor = (parsed.background as string) || fallbackBg || '#ffffff';
+    } else {
+      canvas.clear();
+      canvas.backgroundColor = fallbackBg || '#ffffff';
+    }
+    canvas.renderAll();
+  }
+
   async function switchPage(nextPageId: string) {
     const canvas = fabricRef.current;
     if (!canvas || nextPageId === activePageId) return;
-    const currentSnapshot = JSON.stringify(canvas.toJSON());
+    const currentSnapshot = serializeCanvasSafe(canvas);
+    const currentBg = String(canvas.backgroundColor || bgColor || '#ffffff');
     const updated = pages.map((p) =>
       p.id === activePageId
-        ? { ...p, json: currentSnapshot, width: canvas.width || p.width, height: canvas.height || p.height, bg: bgColor }
+        ? { ...p, json: currentSnapshot, width: canvas.width || p.width, height: canvas.height || p.height, bg: currentBg }
         : p
     );
     const target = updated.find((p) => p.id === nextPageId);
@@ -1128,15 +1752,8 @@ export default function DesignStudioPage() {
     setPages(updated);
     setActivePageId(nextPageId);
     canvas.setDimensions({ width: target.width, height: target.height });
-    canvas.backgroundColor = target.bg;
     setBgColor(target.bg);
-    if (target.json) {
-      await canvas.loadFromJSON(JSON.parse(target.json));
-    } else {
-      canvas.clear();
-      canvas.backgroundColor = target.bg;
-    }
-    canvas.renderAll();
+    await restoreCanvasSafe(canvas, target.json, target.bg);
     syncLayers(canvas);
     pushHistory(canvas);
   }
@@ -1144,7 +1761,8 @@ export default function DesignStudioPage() {
   async function addNewPage() {
     const canvas = fabricRef.current;
     if (!canvas) return;
-    const currentSnapshot = JSON.stringify(canvas.toJSON());
+    const currentSnapshot = serializeCanvasSafe(canvas);
+    const currentBg = String(canvas.backgroundColor || bgColor || '#ffffff');
     const newId = `page-${Date.now()}`;
     const newPage = {
       id: newId,
@@ -1152,20 +1770,18 @@ export default function DesignStudioPage() {
       json: null,
       width: canvas.width || preset.width,
       height: canvas.height || preset.height,
-      bg: bgColor,
+      bg: currentBg,
     };
     setPages((prev) => [
       ...prev.map((p) =>
         p.id === activePageId
-          ? { ...p, json: currentSnapshot, width: canvas.width || p.width, height: canvas.height || p.height, bg: bgColor }
+          ? { ...p, json: currentSnapshot, width: canvas.width || p.width, height: canvas.height || p.height, bg: currentBg }
           : p
       ),
       newPage,
     ]);
     setActivePageId(newId);
-    canvas.clear();
-    canvas.backgroundColor = bgColor;
-    canvas.renderAll();
+    await restoreCanvasSafe(canvas, null, currentBg);
     syncLayers(canvas);
     pushHistory(canvas);
   }
@@ -1196,37 +1812,67 @@ export default function DesignStudioPage() {
     pushHistory(canvas);
   }
 
+  async function duplicateActivePage() {
+    const canvas = fabricRef.current;
+    if (!canvas) return;
+    const currentSnapshot = serializeCanvasSafe(canvas);
+    const currentBg = String(canvas.backgroundColor || bgColor || '#ffffff');
+    const newId = `page-${Date.now()}`;
+    const newPage = {
+      id: newId,
+      name: `Stránka ${pages.length + 1}`,
+      json: currentSnapshot,
+      width: canvas.width || preset.width,
+      height: canvas.height || preset.height,
+      bg: currentBg,
+    };
+    setPages((prev) => [
+      ...prev.map((p) =>
+        p.id === activePageId
+          ? { ...p, json: currentSnapshot, width: canvas.width || p.width, height: canvas.height || p.height, bg: currentBg }
+          : p
+      ),
+      newPage,
+    ]);
+    setActivePageId(newId);
+    await restoreCanvasSafe(canvas, currentSnapshot, currentBg);
+    syncLayers(canvas);
+    pushHistory(canvas);
+    setStatus({ kind: 'ok', text: `Stránka byla duplikována včetně celého obsahu jako „${newPage.name}“.` });
+  }
+
+  async function deletePageById(pageId: string) {
+    if (pages.length <= 1) return;
+    const remaining = pages.filter((p) => p.id !== pageId);
+    setPages(remaining);
+    if (activePageId === pageId) {
+      const next = remaining[Math.max(0, remaining.length - 1)];
+      setActivePageId(next.id);
+      const canvas = fabricRef.current;
+      if (canvas) {
+        canvas.setDimensions({ width: next.width, height: next.height });
+        if (next.json) {
+          await canvas.loadFromJSON(JSON.parse(next.json));
+        } else {
+          canvas.clear();
+          canvas.backgroundColor = next.bg;
+        }
+        setBgColor(next.bg);
+        canvas.renderAll();
+        syncLayers(canvas);
+      }
+    }
+  }
+
   return (
     <AppShell fullWidth>
-      {/* Top Bar */}
-      <header className="flex flex-wrap items-center justify-between gap-2 mb-3">
+      {/* Canva-style Gradient Top Bar */}
+      <header className="flex flex-wrap items-center justify-between gap-2 mb-3 rounded-2xl bg-gradient-to-r from-indigo-600 via-violet-600 to-sky-500 px-4 py-2.5 text-white shadow-md">
         <div className="flex flex-wrap items-center gap-2 min-w-0">
-          <input
-            aria-label="Název návrhu"
-            value={title}
-            onChange={(e) => setTitle(e.target.value)}
-            className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-sm font-semibold w-48 sm:w-56"
-          />
-          <select
-            aria-label="Formát plátna"
-            value={preset.id}
-            onChange={(e) => {
-              const found = PRESETS.find((p) => p.id === e.target.value);
-              if (found) applyPreset(found);
-            }}
-            className="hidden md:block rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs"
-          >
-            {PRESETS.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.label}
-              </option>
-            ))}
-          </select>
-
           <button
             type="button"
             onClick={clearCanvas}
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+            className="inline-flex items-center gap-1.5 rounded-xl bg-white/15 hover:bg-white/25 backdrop-blur px-3 py-1.5 text-xs font-medium cursor-pointer transition-colors"
             title="Nové prázdné plátno"
           >
             <FilePlus2 className="h-3.5 w-3.5" />
@@ -1235,18 +1881,20 @@ export default function DesignStudioPage() {
           <button
             type="button"
             onClick={openNasProjectPicker}
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+            className="inline-flex items-center gap-1.5 rounded-xl bg-white/15 hover:bg-white/25 backdrop-blur px-3 py-1.5 text-xs font-medium cursor-pointer transition-colors"
           >
             <FolderOpen className="h-3.5 w-3.5" />
             Otevřít z NAS
           </button>
 
-          <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900">
+          <div className="h-5 w-px bg-white/25 mx-0.5 hidden sm:block" />
+
+          <div className="inline-flex rounded-xl bg-white/15 p-0.5">
             <button
               type="button"
               disabled={!canUndo}
               onClick={() => restoreHistory(historyIdxRef.current - 1)}
-              className="p-1.5 disabled:opacity-30 cursor-pointer"
+              className="p-1.5 rounded-lg hover:bg-white/20 disabled:opacity-35 cursor-pointer"
               title="Zpět (Undo)"
             >
               <Undo2 className="h-3.5 w-3.5" />
@@ -1255,32 +1903,51 @@ export default function DesignStudioPage() {
               type="button"
               disabled={!canRedo}
               onClick={() => restoreHistory(historyIdxRef.current + 1)}
-              className="p-1.5 border-l border-slate-200 dark:border-slate-700 disabled:opacity-30 cursor-pointer"
+              className="p-1.5 rounded-lg hover:bg-white/20 disabled:opacity-35 cursor-pointer"
               title="Znovu (Redo)"
             >
               <Redo2 className="h-3.5 w-3.5" />
             </button>
           </div>
+
+          <input
+            aria-label="Název návrhu"
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            className="rounded-xl bg-white/15 hover:bg-white/20 focus:bg-white focus:text-slate-900 placeholder-white/70 px-3 py-1.5 text-sm font-semibold w-44 sm:w-56 outline-none transition-colors"
+          />
+
+          <select
+            aria-label="Formát plátna"
+            value={preset.id}
+            onChange={(e) => {
+              const found = PRESETS.find((p) => p.id === e.target.value);
+              if (found) applyPreset(found);
+            }}
+            className="hidden xl:block rounded-xl bg-white/15 hover:bg-white/25 px-2.5 py-1.5 text-xs font-medium text-white outline-none cursor-pointer [&>option]:text-slate-900"
+          >
+            {PRESETS.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.label}
+              </option>
+            ))}
+          </select>
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          <select
-            aria-label="Přiblížení"
-            value={zoom}
-            onChange={(e) => setZoom(Number(e.target.value))}
-            className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1.5 text-xs"
+          <button
+            type="button"
+            onClick={() => exportDialogRef.current?.showModal()}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-white/15 hover:bg-white/25 px-3 py-1.5 text-xs font-semibold cursor-pointer transition-colors"
+            title="Pokročilý export a tisk (PDF, 300 DPI, ořezové značky)"
           >
-            <option value={0.35}>35 %</option>
-            <option value={0.5}>50 %</option>
-            <option value={0.6}>60 %</option>
-            <option value={0.75}>75 %</option>
-            <option value={1}>100 %</option>
-          </select>
-
+            <Printer className="h-3.5 w-3.5" />
+            {t('design.printExport')}
+          </button>
           <button
             type="button"
             onClick={handleDownloadPng}
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs font-medium cursor-pointer"
+            className="inline-flex items-center gap-1 rounded-xl bg-white/15 hover:bg-white/25 px-3 py-1.5 text-xs font-medium cursor-pointer transition-colors"
           >
             <Download className="h-3.5 w-3.5" />
             PNG
@@ -1288,7 +1955,7 @@ export default function DesignStudioPage() {
           <button
             type="button"
             onClick={handleDownloadSvg}
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs font-medium cursor-pointer"
+            className="inline-flex items-center gap-1 rounded-xl bg-white/15 hover:bg-white/25 px-3 py-1.5 text-xs font-medium cursor-pointer transition-colors"
           >
             SVG
           </button>
@@ -1296,19 +1963,19 @@ export default function DesignStudioPage() {
             type="button"
             disabled={busy}
             onClick={handleSaveProjectToNas}
-            className="inline-flex items-center gap-1 rounded-lg border border-blue-300 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 px-3 py-1.5 text-xs font-medium cursor-pointer"
+            className="inline-flex items-center gap-1 rounded-xl bg-white/20 hover:bg-white/30 px-3 py-1.5 text-xs font-semibold cursor-pointer transition-colors"
           >
             <Save className="h-3.5 w-3.5" />
-            Uložit projekt
+            {t('design.saveProject')}
           </button>
           <button
             type="button"
             disabled={busy}
             onClick={handleSavePngToNas}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white px-3 py-1.5 text-xs font-medium cursor-pointer"
+            className="inline-flex items-center gap-1.5 rounded-xl bg-white text-indigo-700 hover:bg-indigo-50 disabled:opacity-60 px-3.5 py-1.5 text-xs font-bold shadow-sm cursor-pointer transition-colors"
           >
             <HardDrive className="h-3.5 w-3.5" />
-            Uložit PNG na NAS
+            {t('design.saveNas')}
           </button>
         </div>
       </header>
@@ -1334,80 +2001,132 @@ export default function DesignStudioPage() {
         </div>
       )}
 
-      {/* Full-width Studio Workspace */}
-      <div className="flex flex-col lg:flex-row rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden h-[calc(100vh-118px)] min-h-[560px]">
-        {/* Left Panel with Tabs */}
-        <aside className="lg:w-72 shrink-0 border-b lg:border-b-0 lg:border-r border-slate-200 dark:border-slate-800 flex flex-col bg-slate-50/70 dark:bg-slate-950/40">
-          <div className="grid grid-cols-5 border-b border-slate-200 dark:border-slate-800 text-[10px] font-medium">
+      {/* Canva-style Studio Workspace: Thin dark icon rail + Collapsible drawer + Clean canvas */}
+      <div className="flex flex-col lg:flex-row rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden shadow-sm h-[calc(100vh-132px)] min-h-[580px]">
+        {/* Thin Canva Icon Rail */}
+        <nav
+          aria-label="Nástroje editoru"
+          className="flex lg:flex-col shrink-0 bg-[#18191b] text-slate-400 p-1.5 gap-1 lg:w-[76px] overflow-x-auto lg:overflow-visible"
+        >
+          {(
+            [
+              { key: 'templates', label: t('design.tabTemplates'), icon: LayoutTemplate },
+              { key: 'photos', label: t('design.tabPhotos'), icon: ImageIcon },
+              { key: 'elements', label: t('design.tabElements'), icon: Type },
+              { key: 'magic', label: t('design.tabAi'), icon: Wand2 },
+              { key: 'style', label: t('design.tabStyle'), icon: SunMedium },
+              { key: 'layers', label: t('design.tabLayers'), icon: Layers },
+            ] as const
+          ).map((item) => {
+            const Icon = item.icon;
+            const active = leftTab === item.key && drawerOpen;
+            return (
+              <button
+                key={item.key}
+                type="button"
+                onClick={() => {
+                  if (leftTab === item.key) {
+                    setDrawerOpen((o) => !o);
+                  } else {
+                    setLeftTab(item.key);
+                    setDrawerOpen(true);
+                  }
+                }}
+                className={`relative flex flex-col items-center justify-center gap-1 rounded-xl py-2.5 px-2 text-[10px] font-medium transition-all cursor-pointer min-w-[60px] lg:w-full ${
+                  active
+                    ? 'bg-white/15 text-white shadow-inner'
+                    : 'hover:bg-white/10 hover:text-white'
+                }`}
+              >
+                <Icon className="h-5 w-5" aria-hidden="true" />
+                <span>{item.label}</span>
+                {item.key === 'layers' && layers.length > 0 && (
+                  <span className="absolute top-1 right-1 rounded-full bg-indigo-500 text-white text-[9px] font-bold px-1 leading-tight">
+                    {layers.length}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </nav>
+
+        {/* Collapsible Drawer */}
+        {drawerOpen && (
+        <aside className="lg:w-72 shrink-0 border-b lg:border-b-0 lg:border-r border-slate-200 dark:border-slate-800 flex flex-col bg-white dark:bg-slate-900">
+          <div className="shrink-0 flex items-center justify-between px-4 py-3 border-b border-slate-100 dark:border-slate-800">
+            <h2 className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200">
+              {leftTab === 'templates'
+                ? 'Šablony a formáty'
+                : leftTab === 'photos'
+                ? 'Knihovna obrázků'
+                : leftTab === 'elements'
+                ? 'Text, tvary a média'
+                : leftTab === 'magic'
+                ? 'AI & úpravy fotek'
+                : leftTab === 'style'
+                ? 'Barvy a styl'
+                : `Vrstvy (${layers.length})`}
+            </h2>
             <button
               type="button"
-              onClick={() => setLeftTab('templates')}
-              className={`py-2.5 flex flex-col items-center gap-0.5 cursor-pointer ${
-                leftTab === 'templates'
-                  ? 'bg-white dark:bg-slate-900 text-blue-600 border-b-2 border-blue-600'
-                  : 'text-slate-500'
-              }`}
+              onClick={() => setDrawerOpen(false)}
+              className="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              title="Skrýt panel"
             >
-              <LayoutTemplate className="h-3.5 w-3.5" />
-              Šablony
-            </button>
-            <button
-              type="button"
-              onClick={() => setLeftTab('elements')}
-              className={`py-2.5 flex flex-col items-center gap-0.5 cursor-pointer ${
-                leftTab === 'elements'
-                  ? 'bg-white dark:bg-slate-900 text-blue-600 border-b-2 border-blue-600'
-                  : 'text-slate-500'
-              }`}
-            >
-              <Type className="h-3.5 w-3.5" />
-              Prvky
-            </button>
-            <button
-              type="button"
-              onClick={() => setLeftTab('magic')}
-              className={`py-2.5 flex flex-col items-center gap-0.5 cursor-pointer ${
-                leftTab === 'magic'
-                  ? 'bg-white dark:bg-slate-900 text-indigo-600 border-b-2 border-indigo-600'
-                  : 'text-slate-500'
-              }`}
-            >
-              <Wand2 className="h-3.5 w-3.5" />
-              AI
-            </button>
-            <button
-              type="button"
-              onClick={() => setLeftTab('style')}
-              className={`py-2.5 flex flex-col items-center gap-0.5 cursor-pointer ${
-                leftTab === 'style'
-                  ? 'bg-white dark:bg-slate-900 text-blue-600 border-b-2 border-blue-600'
-                  : 'text-slate-500'
-              }`}
-            >
-              <SunMedium className="h-3.5 w-3.5" />
-              Styl
-            </button>
-            <button
-              type="button"
-              onClick={() => setLeftTab('layers')}
-              className={`py-2.5 flex flex-col items-center gap-0.5 cursor-pointer ${
-                leftTab === 'layers'
-                  ? 'bg-white dark:bg-slate-900 text-blue-600 border-b-2 border-blue-600'
-                  : 'text-slate-500'
-              }`}
-            >
-              <Layers className="h-3.5 w-3.5" />
-              {layers.length}
+              <X className="h-3.5 w-3.5" />
             </button>
           </div>
 
           <div className="flex-1 overflow-y-auto p-4 space-y-5">
             {leftTab === 'templates' && (
-              <div className="space-y-2.5">
-                <h2 className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                  Firemní šablony (offline)
-                </h2>
-                <div className="grid grid-cols-1 gap-2">
+              <div className="space-y-4">
+                <div className="space-y-2">
+                  <h2 className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                    Formáty papíru a plátna
+                  </h2>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {PRESETS.map((p) => {
+                      const active = preset.id === p.id;
+                      const isLandscape = p.width > p.height;
+                      return (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={() => applyPreset(p)}
+                          className={`flex flex-col items-center gap-1.5 rounded-xl border p-2.5 text-center transition-all cursor-pointer ${
+                            active
+                              ? 'border-indigo-500 bg-indigo-50/70 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 shadow-xs'
+                              : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-indigo-300'
+                          }`}
+                        >
+                          <span
+                            className={`rounded-sm border-2 ${
+                              active ? 'border-indigo-500 bg-white dark:bg-slate-950' : 'border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-800'
+                            } ${
+                              p.width === p.height
+                                ? 'h-6 w-6'
+                                : isLandscape
+                                ? 'h-4 w-7'
+                                : 'h-7 w-5'
+                            }`}
+                          />
+                          <span className="text-[10px] font-semibold leading-tight">
+                            {p.label.split(' (')[0]}
+                          </span>
+                          <span className="text-[9px] text-slate-400">
+                            {p.width}×{p.height}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="space-y-2.5 pt-2 border-t border-slate-100 dark:border-slate-800">
+                  <h2 className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                    Firemní šablony (offline)
+                  </h2>
+                  <div className="grid grid-cols-1 gap-2">
                   {STUDIO_TEMPLATES.map((tpl) => (
                     <button
                       key={tpl.id}
@@ -1426,6 +2145,158 @@ export default function DesignStudioPage() {
                     </button>
                   ))}
                 </div>
+                </div>
+              </div>
+            )}
+
+            {leftTab === 'photos' && (
+              <div className="space-y-3">
+                {/* Připojené placené / API fotobanky (Creative Fabrica, Pexels, Unsplash…) */}
+                <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/80 dark:bg-slate-950/50 p-2.5 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                      Připojené fotobanky
+                    </span>
+                    <Link href="/settings" className="text-[10px] text-indigo-600 dark:text-indigo-400 hover:underline font-medium">
+                      Nastavit účty
+                    </Link>
+                  </div>
+                  {stockAccounts.length === 0 ? (
+                    <p className="text-[10px] text-slate-400">
+                      Přidej účet Creative Fabrica, Shutterstock, Pexels nebo Unsplash v <strong>Nastavení → Moduly</strong>.
+                    </p>
+                  ) : (
+                    <div className="flex flex-wrap gap-1.5">
+                      {stockAccounts.map((acc) => {
+                        const isApi = ['pexels', 'unsplash', 'pixabay'].includes(acc.provider) && acc.hasApiKey;
+                        return isApi ? (
+                          <button
+                            key={acc.id}
+                            type="button"
+                            disabled={stockSearchBusy || !stockQuery.trim()}
+                            onClick={() => searchConnectedStock(acc.id)}
+                            className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white px-2.5 py-1 text-[10px] font-semibold cursor-pointer"
+                          >
+                            {stockSearchBusy ? 'Hledám…' : `Hledat v ${acc.name}`}
+                          </button>
+                        ) : (
+                          <a
+                            key={acc.id}
+                            href={acc.portalUrl || 'https://www.creativefabrica.com/'}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 hover:border-indigo-400 px-2.5 py-1 text-[10px] font-semibold text-slate-700 dark:text-slate-200"
+                          >
+                            {acc.name} ↗
+                          </a>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {stockApiResults.length > 0 && (
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-[10px] text-slate-500">
+                      <span className="font-semibold">Výsledky z účtu ({stockApiResults.length})</span>
+                      <button
+                        type="button"
+                        onClick={() => setStockApiResults([])}
+                        className="underline cursor-pointer"
+                      >
+                        Skrýt
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      {stockApiResults.map((photo) => (
+                        <button
+                          key={photo.id}
+                          type="button"
+                          onClick={() => addImageFromDataUrl(photo.url)}
+                          className="group relative overflow-hidden rounded-xl border border-indigo-200 dark:border-indigo-800 bg-slate-100 aspect-[4/3] cursor-pointer"
+                          title={`Vložit: ${photo.title}`}
+                        >
+                          <img src={photo.thumb} alt={photo.title} className="h-full w-full object-cover group-hover:scale-105 transition-transform" />
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const q = stockQuery.trim();
+                    if (!q) return;
+                    if (/^https?:\/\//i.test(q)) {
+                      addImageFromDataUrl(q);
+                      setStockQuery('');
+                      return;
+                    }
+                    const seed = encodeURIComponent(q.toLowerCase().replace(/\s+/g, '-'));
+                    addImageFromDataUrl(`https://picsum.photos/seed/${seed}/1200/800`);
+                  }}
+                  className="flex gap-1.5"
+                >
+                  <input
+                    value={stockQuery}
+                    onChange={(e) => setStockQuery(e.target.value)}
+                    placeholder="Téma nebo URL obrázku…"
+                    className="flex-1 min-w-0 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2.5 py-1.5 text-xs"
+                  />
+                  <button
+                    type="submit"
+                    className="rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white px-2.5 py-1.5 text-xs font-medium cursor-pointer shrink-0"
+                  >
+                    Vložit
+                  </button>
+                </form>
+
+                <div className="flex flex-wrap gap-1">
+                  {STOCK_CATEGORIES.map((cat) => (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      onClick={() => setStockCategory(cat.id)}
+                      className={`rounded-full px-2.5 py-1 text-[10px] font-semibold cursor-pointer transition-colors ${
+                        stockCategory === cat.id
+                          ? 'bg-indigo-600 text-white'
+                          : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200'
+                      }`}
+                    >
+                      {cat.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  {STOCK_PHOTOS.filter((p) => {
+                    const matchCat = stockCategory === 'all' || p.category === stockCategory;
+                    const matchQ = !stockQuery.trim() || p.title.toLowerCase().includes(stockQuery.trim().toLowerCase());
+                    return matchCat && matchQ;
+                  }).map((photo) => (
+                    <button
+                      key={photo.id}
+                      type="button"
+                      onClick={() => addImageFromDataUrl(photo.url)}
+                      className="group relative overflow-hidden rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 aspect-[4/3] cursor-pointer"
+                      title={`Vložit: ${photo.title}`}
+                    >
+                      <img
+                        src={photo.thumb}
+                        alt={photo.title}
+                        loading="lazy"
+                        className="h-full w-full object-cover transition-transform group-hover:scale-105"
+                      />
+                      <span className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/70 to-transparent px-2 py-1 text-[10px] font-medium text-white truncate text-left">
+                        {photo.title}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+                <p className="text-[10px] text-slate-400 text-center">
+                  Bezplatné fotografie (Picsum / Unsplash) s podporou ořezu a filtrů.
+                </p>
               </div>
             )}
 
@@ -1546,11 +2417,20 @@ export default function DesignStudioPage() {
                   </h2>
                   <button
                     type="button"
-                    onClick={() => runMagicWandRemoveColor(true)}
-                    className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white px-3 py-2 font-medium cursor-pointer"
+                    disabled={bgEraseBusy}
+                    onClick={runSmartBackgroundErase}
+                    className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-700 hover:to-blue-700 disabled:opacity-60 text-white px-3 py-2 font-medium cursor-pointer shadow-xs"
                   >
-                    <Sparkles className="h-4 w-4" />
-                    Auto odstranit pozadí
+                    <Eraser className="h-4 w-4" />
+                    {bgEraseBusy ? 'Odstraňuji pozadí…' : 'Background Erase (chytré)'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => runMagicWandRemoveColor(true)}
+                    className="w-full inline-flex items-center justify-center gap-2 rounded-lg border border-indigo-300 dark:border-indigo-800 bg-indigo-50/50 dark:bg-indigo-950/30 hover:bg-indigo-100/70 text-indigo-700 dark:text-indigo-300 px-3 py-1.5 font-medium cursor-pointer"
+                  >
+                    <Sparkles className="h-3.5 w-3.5" />
+                    Rychlá k. hůlka (celý obrázek)
                   </button>
                   <div className="flex items-center gap-2 pt-1">
                     <input
@@ -1606,6 +2486,12 @@ export default function DesignStudioPage() {
                     </button>
                     <button type="button" onClick={() => applyImageFilter('invert')} className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-2 cursor-pointer">
                       Invertovat
+                    </button>
+                    <button type="button" onClick={() => applyImageFilter('pixelate')} className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-2 cursor-pointer">
+                      Pixelovat
+                    </button>
+                    <button type="button" onClick={() => applyImageFilter('sharpen')} className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-2 cursor-pointer">
+                      Doostřit
                     </button>
                   </div>
                   <button
@@ -1946,30 +2832,389 @@ export default function DesignStudioPage() {
             )}
 
             {leftTab === 'layers' && (
-              <ul className="space-y-1">
-                {layers.map((l) => (
-                  <li key={l.index}>
-                    <button
-                      type="button"
-                      onClick={() => selectLayer(l.index)}
-                      className={`w-full text-left rounded-lg px-2.5 py-2 text-xs truncate cursor-pointer ${
-                        l.active
-                          ? 'bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300 font-semibold'
-                          : 'bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800'
-                      }`}
-                    >
-                      {l.label}
-                    </button>
-                  </li>
-                ))}
-              </ul>
+              <div className="space-y-4">
+                {hasSelection && (
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950/50 p-3 space-y-2.5 text-xs">
+                    <div>
+                      <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                        Prolnutí vrstvy (Blend Mode)
+                      </label>
+                      <select
+                        value={selectedBlendMode}
+                        onChange={(e) => applyBlendMode(e.target.value)}
+                        className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs"
+                      >
+                        <option value="source-over">Normální</option>
+                        <option value="multiply">Násobit / Ztmavit</option>
+                        <option value="screen">Závoj / Zesvětlit</option>
+                        <option value="overlay">Překrýt</option>
+                        <option value="soft-light">Měkké světlo</option>
+                        <option value="hard-light">Tvrdé světlo</option>
+                        <option value="darken">Tmavší</option>
+                        <option value="lighten">Světlejší</option>
+                        <option value="difference">Rozdíl</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-slate-500 mb-1">
+                        Průhlednost: {Math.round(selectedOpacity * 100)} %
+                      </label>
+                      <input
+                        type="range"
+                        min={0}
+                        max={1}
+                        step={0.05}
+                        value={selectedOpacity}
+                        onChange={(e) => {
+                          const v = Number(e.target.value);
+                          setSelectedOpacity(v);
+                          updateSelected('opacity', v);
+                        }}
+                        className="w-full accent-indigo-600"
+                      />
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5 pt-0.5">
+                      <button
+                        type="button"
+                        onClick={() => moveLayer('up')}
+                        className="inline-flex items-center justify-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 py-1.5 font-medium hover:bg-slate-100 cursor-pointer"
+                      >
+                        <ArrowUp className="h-3.5 w-3.5" />
+                        Výš
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => moveLayer('down')}
+                        className="inline-flex items-center justify-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 py-1.5 font-medium hover:bg-slate-100 cursor-pointer"
+                      >
+                        <ArrowDown className="h-3.5 w-3.5" />
+                        Níž
+                      </button>
+                    </div>
+                    <div className="pt-2 border-t border-slate-200 dark:border-slate-800 space-y-2">
+                      <label className="flex items-center justify-between gap-2 cursor-pointer font-semibold text-slate-600 dark:text-slate-300">
+                        <span>Stín objektu</span>
+                        <input
+                          type="checkbox"
+                          checked={shadowEnabled}
+                          onChange={(e) => applyShadowToActive(e.target.checked)}
+                        />
+                      </label>
+                      {shadowEnabled && (
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[11px] text-slate-500">Barva stínu</span>
+                            <input
+                              type="color"
+                              value={shadowColor}
+                              onChange={(e) => {
+                                setShadowColor(e.target.value);
+                                applyShadowToActive(true, e.target.value, shadowBlur, shadowOffsetX, shadowOffsetY);
+                              }}
+                              className="h-6 w-8 rounded border-0 bg-transparent cursor-pointer"
+                            />
+                          </div>
+                          <label className="block text-[11px] text-slate-500">
+                            Rozmazání: {shadowBlur} px
+                            <input
+                              type="range"
+                              min={0}
+                              max={80}
+                              value={shadowBlur}
+                              onChange={(e) => {
+                                const v = Number(e.target.value);
+                                setShadowBlur(v);
+                                applyShadowToActive(true, shadowColor, v, shadowOffsetX, shadowOffsetY);
+                              }}
+                              className="w-full accent-indigo-600"
+                            />
+                          </label>
+                          <label className="block text-[11px] text-slate-500">
+                            Posun X: {shadowOffsetX} px
+                            <input
+                              type="range"
+                              min={-40}
+                              max={40}
+                              value={shadowOffsetX}
+                              onChange={(e) => {
+                                const v = Number(e.target.value);
+                                setShadowOffsetX(v);
+                                applyShadowToActive(true, shadowColor, shadowBlur, v, shadowOffsetY);
+                              }}
+                              className="w-full accent-indigo-600"
+                            />
+                          </label>
+                          <label className="block text-[11px] text-slate-500">
+                            Posun Y: {shadowOffsetY} px
+                            <input
+                              type="range"
+                              min={-40}
+                              max={40}
+                              value={shadowOffsetY}
+                              onChange={(e) => {
+                                const v = Number(e.target.value);
+                                setShadowOffsetY(v);
+                                applyShadowToActive(true, shadowColor, shadowBlur, shadowOffsetX, v);
+                              }}
+                              className="w-full accent-indigo-600"
+                            />
+                          </label>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {layers.length === 0 ? (
+                  <p className="text-xs text-slate-400 text-center py-6">
+                    Na plátně zatím nejsou žádné vrstvy.
+                  </p>
+                ) : (
+                  <ul className="space-y-1">
+                    {layers.map((l) => (
+                      <li
+                        key={l.index}
+                        className={`flex items-center gap-1 rounded-lg border px-1.5 py-1 transition-colors ${
+                          l.active
+                            ? 'border-indigo-300 bg-indigo-50 dark:border-indigo-700 dark:bg-indigo-950/60'
+                            : 'border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            selectLayer(l.index);
+                            const obj = fabricRef.current?.getObjects()[l.index];
+                            if (obj) {
+                              setSelectedBlendMode((obj.globalCompositeOperation as string) || 'source-over');
+                              setSelectedOpacity(typeof obj.opacity === 'number' ? obj.opacity : 1);
+                              setShadowEnabled(Boolean(obj.shadow));
+                            }
+                          }}
+                          className={`flex-1 min-w-0 text-left px-1.5 py-1 text-xs truncate cursor-pointer ${
+                            l.active ? 'font-semibold text-indigo-700 dark:text-indigo-300' : 'text-slate-700 dark:text-slate-300'
+                          }`}
+                        >
+                          {l.label}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => moveLayerByIndex(l.index, 'up')}
+                          className="p-1 rounded text-slate-500 hover:bg-slate-200/70 dark:hover:bg-slate-800 cursor-pointer"
+                          title="Posunout vrstvu nahoru"
+                        >
+                          <ArrowUp className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => moveLayerByIndex(l.index, 'down')}
+                          className="p-1 rounded text-slate-500 hover:bg-slate-200/70 dark:hover:bg-slate-800 cursor-pointer"
+                          title="Posunout vrstvu dolů"
+                        >
+                          <ArrowDown className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => deleteLayerByIndex(l.index)}
+                          className="p-1 rounded text-red-500 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
+                          title="Smazat vrstvu"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
             )}
           </div>
         </aside>
+        )}
 
-        {/* Canvas Viewport + Multi-page strip */}
+        {/* Canvas Viewport + Modern Tool Dock + Multi-page strip */}
         <div className="flex-1 min-w-0 flex flex-col bg-slate-200/80 dark:bg-slate-950">
-          <div className="relative flex-1 overflow-auto flex items-center justify-center p-6">
+          {/* Modern floating-style tool bar */}
+          <div className="shrink-0 px-3 py-2 border-b border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1">
+              <button
+                type="button"
+                onClick={() => (toolMode === 'crop' ? cancelCrop() : setToolMode('select'))}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                  toolMode === 'select'
+                    ? 'bg-slate-900 text-white dark:bg-blue-600'
+                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                }`}
+                title="Režim výběru"
+              >
+                <MousePointer2 className="h-3.5 w-3.5" />
+                Výběr
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (toolMode === 'crop') cancelCrop();
+                  setToolMode(toolMode === 'draw' ? 'select' : 'draw');
+                }}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                  toolMode === 'draw'
+                    ? 'bg-blue-600 text-white'
+                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                }`}
+                title="Kreslení štětcem"
+              >
+                <Brush className="h-3.5 w-3.5" />
+                Štětec
+              </button>
+              <button
+                type="button"
+                onClick={() => (toolMode === 'crop' ? cancelCrop() : startCropMode(cropAspect))}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                  toolMode === 'crop'
+                    ? 'bg-indigo-600 text-white'
+                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                }`}
+                title="Oříznout vybraný obrázek"
+              >
+                <Crop className="h-3.5 w-3.5" />
+                Ořez
+              </button>
+              <button
+                type="button"
+                disabled={bgEraseBusy}
+                onClick={runSmartBackgroundErase}
+                className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/50 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 disabled:opacity-50 cursor-pointer"
+                title="Chytré odstranění pozadí z okrajů"
+              >
+                <Eraser className="h-3.5 w-3.5" />
+                {bgEraseBusy ? 'Mažu pozadí…' : 'Pozadí pryč'}
+              </button>
+
+              {toolMode === 'draw' && (
+                <div className="flex items-center gap-2 ml-2 pl-2 border-l border-slate-200 dark:border-slate-700">
+                  <input
+                    type="color"
+                    value={brushColor}
+                    onChange={(e) => setBrushColor(e.target.value)}
+                    className="h-6 w-7 rounded cursor-pointer border-0 bg-transparent"
+                    title="Barva štětce"
+                  />
+                  <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-500">
+                    {brushSize} px
+                    <input
+                      type="range"
+                      min={1}
+                      max={40}
+                      value={brushSize}
+                      onChange={(e) => setBrushSize(Number(e.target.value))}
+                      className="w-20"
+                    />
+                  </label>
+                </div>
+              )}
+
+              {toolMode === 'crop' && (
+                <div className="flex flex-wrap items-center gap-1.5 ml-2 pl-2 border-l border-slate-200 dark:border-slate-700">
+                  {(['free', '1:1', '4:3', '16:9'] as const).map((a) => (
+                    <button
+                      key={a}
+                      type="button"
+                      onClick={() => startCropMode(a)}
+                      className={`rounded-md px-2 py-1 text-[11px] font-medium cursor-pointer ${
+                        cropAspect === a
+                          ? 'bg-indigo-100 text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300'
+                          : 'text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      {a === 'free' ? 'Volný' : a}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={applyCrop}
+                    className="inline-flex items-center gap-1 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white px-2.5 py-1 text-[11px] font-medium cursor-pointer"
+                  >
+                    <Check className="h-3.5 w-3.5" />
+                    Použít ořez
+                  </button>
+                  <button
+                    type="button"
+                    onClick={cancelCrop}
+                    className="inline-flex items-center gap-1 rounded-md border border-slate-300 dark:border-slate-700 px-2 py-1 text-[11px] cursor-pointer"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                    Zrušit
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {hasSelection && toolMode === 'select' && (
+              <div className="flex items-center gap-1">
+                {isImageSelected && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => transformActiveImage('rot90')}
+                      className="p-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                      title="Otočit o 90°"
+                    >
+                      <RotateCw className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => transformActiveImage('flipX')}
+                      className="p-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                      title="Překlopit vodorovně"
+                    >
+                      <FlipHorizontal2 className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => transformActiveImage('flipY')}
+                      className="p-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                      title="Překlopit svisle"
+                    >
+                      <FlipVertical2 className="h-3.5 w-3.5" />
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  onClick={toggleImageShadow}
+                  className="px-2 py-1 rounded-lg text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                  title="Přidat / odebrat stín objektu"
+                >
+                  Stín
+                </button>
+                <button
+                  type="button"
+                  onClick={centerActiveObject}
+                  className="p-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                  title="Vycentrovat"
+                >
+                  <AlignHorizontalJustifyCenter className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={duplicateSelected}
+                  className="p-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                  title="Duplikovat"
+                >
+                  <Copy className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={deleteSelected}
+                  className="p-1.5 rounded-lg text-red-500 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
+                  title="Smazat"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div className="relative flex-1 overflow-auto flex flex-col items-center justify-center gap-4 p-6">
             {(aiPromptBusy || aiGenBusy) && (
               <div
                 role="status"
@@ -1983,31 +3228,77 @@ export default function DesignStudioPage() {
             <div style={{ transform: `scale(${zoom})`, transformOrigin: 'center center' }} className="shadow-2xl ring-1 ring-black/10">
               <canvas ref={setCanvasEl} />
             </div>
-          </div>
-
-          <div className="shrink-0 h-11 px-4 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center gap-2 overflow-x-auto">
-            {pages.map((p) => (
-              <button
-                key={p.id}
-                type="button"
-                onClick={() => switchPage(p.id)}
-                className={`shrink-0 rounded-lg px-3 py-1 text-xs font-medium cursor-pointer ${
-                  p.id === activePageId
-                    ? 'bg-blue-600 text-white'
-                    : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200'
-                }`}
-              >
-                {p.name}
-              </button>
-            ))}
             <button
               type="button"
               onClick={addNewPage}
-              className="shrink-0 inline-flex items-center gap-1 rounded-lg border border-dashed border-slate-300 dark:border-slate-700 px-2.5 py-1 text-xs font-medium text-slate-600 dark:text-slate-300 hover:border-blue-500 cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-dashed border-slate-400/70 dark:border-slate-600 bg-white/70 dark:bg-slate-900/70 hover:bg-white dark:hover:bg-slate-900 px-5 py-2 text-xs font-semibold text-slate-600 dark:text-slate-300 shadow-xs cursor-pointer transition-colors"
             >
-              <Plus className="h-3.5 w-3.5" />
+              <Plus className="h-4 w-4" />
               Přidat stránku
             </button>
+          </div>
+
+          <div className="shrink-0 h-12 px-4 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2 overflow-x-auto">
+              {pages.map((p, idx) => (
+                <div
+                  key={p.id}
+                  className={`shrink-0 inline-flex items-center rounded-lg overflow-hidden border transition-colors ${
+                    p.id === activePageId
+                      ? 'border-indigo-600 bg-indigo-600 text-white shadow-xs'
+                      : 'border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => switchPage(p.id)}
+                    className="px-2.5 py-1 text-xs font-medium cursor-pointer"
+                  >
+                    {idx + 1}. {p.name}
+                  </button>
+                  {pages.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => deletePageById(p.id)}
+                      className={`pr-1.5 py-1 opacity-70 hover:opacity-100 cursor-pointer`}
+                      title="Smazat stránku"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  )}
+                </div>
+              ))}
+              <button
+                type="button"
+                onClick={duplicateActivePage}
+                className="shrink-0 inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 px-2.5 py-1 text-xs font-medium text-slate-600 dark:text-slate-300 cursor-pointer"
+                title="Duplikovat aktivní stránku"
+              >
+                <Copy className="h-3 w-3" />
+                Duplikovat
+              </button>
+              <button
+                type="button"
+                onClick={addNewPage}
+                className="shrink-0 inline-flex items-center gap-1 rounded-lg border border-dashed border-slate-300 dark:border-slate-700 px-2.5 py-1 text-xs font-medium text-slate-600 dark:text-slate-300 hover:border-indigo-500 cursor-pointer"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Přidat stránku
+              </button>
+            </div>
+            <div className="hidden sm:flex items-center gap-2 shrink-0 text-xs text-slate-500">
+              <input
+                type="range"
+                aria-label="Přiblížení plátna"
+                min={0.25}
+                max={1.5}
+                step={0.05}
+                value={zoom}
+                onChange={(e) => setZoom(Number(e.target.value))}
+                className="w-28 accent-indigo-600"
+              />
+              <span className="w-10 text-right font-semibold tabular-nums">{Math.round(zoom * 100)} %</span>
+            </div>
           </div>
         </div>
       </div>
@@ -2066,6 +3357,170 @@ export default function DesignStudioPage() {
             ))}
           </ul>
         )}
+      </dialog>
+
+      {/* Dialog: Pokročilý tisk a export */}
+      <dialog
+        ref={exportDialogRef}
+        onClick={(e) => {
+          if (e.target === e.currentTarget) exportDialogRef.current?.close();
+        }}
+        className="fixed inset-0 m-auto w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-6 text-slate-900 dark:text-slate-100 shadow-2xl backdrop:bg-slate-900/50 backdrop:backdrop-blur-[2px]"
+      >
+        <div className="flex items-center justify-between mb-4">
+          <h2 className="text-lg font-semibold flex items-center gap-2">
+            <Printer className="h-5 w-5 text-indigo-600" />
+            Tisk a pokročilý export
+          </h2>
+          <button type="button" onClick={() => exportDialogRef.current?.close()} className="cursor-pointer text-slate-400 hover:text-slate-700">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="space-y-4 text-xs">
+          <div>
+            <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1.5">Formát výstupu</label>
+            <div className="grid grid-cols-3 gap-1.5">
+              {(
+                [
+                  { id: 'print', label: 'Tisk / PDF' },
+                  { id: 'png', label: 'PNG' },
+                  { id: 'jpeg', label: 'JPG' },
+                  { id: 'webp', label: 'WebP' },
+                  { id: 'svg', label: 'SVG (vektor)' },
+                ] as const
+              ).map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => setExportFormat(f.id)}
+                  className={`rounded-lg border px-2.5 py-2 font-semibold cursor-pointer transition-colors ${
+                    exportFormat === f.id
+                      ? 'border-indigo-600 bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300'
+                      : 'border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {exportFormat !== 'svg' && (
+            <div>
+              <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1.5">Rozlišení (DPI)</label>
+              <div className="grid grid-cols-3 gap-1.5">
+                {(
+                  [
+                    { s: 1, label: 'Web (72 DPI)' },
+                    { s: 2, label: 'Standard (150)' },
+                    { s: 3, label: 'Tisk (300 DPI)' },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.s}
+                    type="button"
+                    onClick={() => setExportScale(opt.s)}
+                    className={`rounded-lg border px-2 py-2 font-medium cursor-pointer ${
+                      exportScale === opt.s
+                        ? 'border-indigo-600 bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300'
+                        : 'border-slate-200 dark:border-slate-700'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {(exportFormat === 'jpeg' || exportFormat === 'webp') && (
+            <div>
+              <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                Kvalita komprese: {Math.round(exportQuality * 100)} %
+              </label>
+              <input
+                type="range"
+                min={0.6}
+                max={1}
+                step={0.02}
+                value={exportQuality}
+                onChange={(e) => setExportQuality(Number(e.target.value))}
+                className="w-full accent-indigo-600"
+              />
+            </div>
+          )}
+
+          {(exportFormat === 'png' || exportFormat === 'webp') && (
+            <label className="flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={exportTransparent}
+                onChange={(e) => setExportTransparent(e.target.checked)}
+              />
+              <span>Průhledné pozadí (bez barvy plátna)</span>
+            </label>
+          )}
+
+          {exportFormat === 'print' && (
+            <div className="space-y-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/40 p-3">
+              <div>
+                <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">Rozsah stránek</label>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setPrintScope('current')}
+                    className={`flex-1 rounded-lg border py-1.5 font-medium cursor-pointer ${
+                      printScope === 'current'
+                        ? 'border-indigo-600 bg-white dark:bg-slate-900 text-indigo-700 dark:text-indigo-300'
+                        : 'border-slate-200 dark:border-slate-700'
+                    }`}
+                  >
+                    Aktuální stránka
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPrintScope('all')}
+                    className={`flex-1 rounded-lg border py-1.5 font-medium cursor-pointer ${
+                      printScope === 'all'
+                        ? 'border-indigo-600 bg-white dark:bg-slate-900 text-indigo-700 dark:text-indigo-300'
+                        : 'border-slate-200 dark:border-slate-700'
+                    }`}
+                  >
+                    Všechny ({pages.length})
+                  </button>
+                </div>
+              </div>
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={printCropMarks}
+                  onChange={(e) => setPrintCropMarks(e.target.checked)}
+                />
+                <span>Ořezové značky a spadávka pro tiskárnu</span>
+              </label>
+            </div>
+          )}
+
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => exportDialogRef.current?.close()}
+              className="rounded-lg border border-slate-300 dark:border-slate-700 px-3.5 py-2 cursor-pointer"
+            >
+              Zrušit
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={executeAdvancedExport}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white px-4 py-2 font-semibold cursor-pointer"
+            >
+              {exportFormat === 'print' ? <Printer className="h-3.5 w-3.5" /> : <Download className="h-3.5 w-3.5" />}
+              {exportFormat === 'print' ? 'Otevřít tisk / PDF' : 'Exportovat'}
+            </button>
+          </div>
+        </div>
       </dialog>
     </AppShell>
   );

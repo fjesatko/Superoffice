@@ -2,10 +2,11 @@
 
 import { FormEvent, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
-import type { MailTriageItem } from '@superoffice/shared';
+import type { AuthUser, MailTriageItem, PermissionKey } from '@superoffice/shared';
 import { AppShell } from '@/components/AppShell';
 import { KanbanBoard } from '@/components/KanbanBoard';
 import { apiFetch, formatBytes } from '@/lib/api';
+import { useI18n, type TranslationKey } from '@/lib/i18n';
 import {
   FolderOpen,
   FileText,
@@ -23,7 +24,43 @@ import {
   Plus,
   Trash2,
   X,
+  LayoutDashboard,
+  LayoutGrid,
+  BookOpen,
+  Palette,
+  Mail,
+  MessageSquare,
+  Video,
+  CalendarDays,
+  Clock,
+  Settings,
+  ServerCog,
 } from 'lucide-react';
+
+type HomeMode = 'dashboard' | 'launcher';
+const HOME_MODE_STORAGE_KEY = 'superoffice_home_mode';
+
+const LAUNCHER_APPS: Array<{
+  href: string;
+  labelKey: TranslationKey;
+  descKey: TranslationKey;
+  permission: PermissionKey;
+  icon: typeof FolderOpen;
+  color: string;
+}> = [
+  { href: '/files', labelKey: 'nav.files', descKey: 'home.desc.files', permission: 'files', icon: FolderOpen, color: 'bg-blue-600 text-white' },
+  { href: '/design', labelKey: 'nav.design', descKey: 'home.desc.design', permission: 'design', icon: Palette, color: 'bg-pink-600 text-white' },
+  { href: '/notes', labelKey: 'nav.notes', descKey: 'home.desc.notes', permission: 'notes', icon: BookOpen, color: 'bg-amber-500 text-white' },
+  { href: '/mail', labelKey: 'nav.mail', descKey: 'home.desc.mail', permission: 'mail', icon: Mail, color: 'bg-sky-600 text-white' },
+  { href: '/chat', labelKey: 'nav.chat', descKey: 'home.desc.chat', permission: 'chat', icon: MessageSquare, color: 'bg-emerald-600 text-white' },
+  { href: '/meet', labelKey: 'nav.meet', descKey: 'home.desc.meet', permission: 'meet', icon: Video, color: 'bg-violet-600 text-white' },
+  { href: '/contacts', labelKey: 'nav.contacts', descKey: 'home.desc.contacts', permission: 'contacts', icon: Users, color: 'bg-teal-600 text-white' },
+  { href: '/calendar', labelKey: 'nav.calendar', descKey: 'home.desc.calendar', permission: 'calendar', icon: CalendarDays, color: 'bg-rose-600 text-white' },
+  { href: '/tasks', labelKey: 'nav.tasks', descKey: 'home.desc.tasks', permission: 'tasks', icon: CheckSquare, color: 'bg-indigo-600 text-white' },
+  { href: '/timesheet', labelKey: 'nav.timesheet', descKey: 'home.desc.timesheet', permission: 'timesheet', icon: Clock, color: 'bg-orange-500 text-white' },
+  { href: '/settings', labelKey: 'nav.settings', descKey: 'home.desc.settings', permission: 'settings', icon: Settings, color: 'bg-slate-700 text-white' },
+  { href: '/install', labelKey: 'nav.install', descKey: 'home.desc.install', permission: 'install', icon: ServerCog, color: 'bg-zinc-600 text-white' },
+];
 
 interface Overview {
   foldersCount: number;
@@ -69,6 +106,9 @@ const SEV_META = {
 };
 
 export default function DashboardPage() {
+  const { t } = useI18n();
+  const [homeMode, setHomeMode] = useState<HomeMode>('dashboard');
+  const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
   const [overview, setOverview] = useState<Overview | null>(null);
   const [triage, setTriage] = useState<TriageSummary | null>(null);
   const [tasksSummary, setTasksSummary] = useState<TasksSummary | null>(null);
@@ -83,6 +123,13 @@ export default function DashboardPage() {
   const annDialogRef = useRef<HTMLDialogElement>(null);
 
   useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem(HOME_MODE_STORAGE_KEY);
+      if (saved === 'launcher' || saved === 'dashboard') setHomeMode(saved);
+    } catch {
+      // ignore storage errors
+    }
+    apiFetch<{ user: AuthUser }>('/auth/me').then((r) => setCurrentUser(r.user)).catch(() => undefined);
     apiFetch<Overview>('/files/overview').then(setOverview).catch(() => undefined);
     apiFetch<TriageSummary>('/mail/triage/summary').then(setTriage).catch(() => undefined);
     apiFetch<TasksSummary>('/tasks/summary').then(setTasksSummary).catch(() => undefined);
@@ -90,6 +137,22 @@ export default function DashboardPage() {
       .then((r) => setAnnouncements(r.announcements))
       .catch(() => undefined);
   }, []);
+
+  function switchHomeMode(next: HomeMode) {
+    setHomeMode(next);
+    try {
+      window.localStorage.setItem(HOME_MODE_STORAGE_KEY, next);
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  const visibleLauncherApps = LAUNCHER_APPS.filter((app) => {
+    if (!currentUser) return true;
+    if (currentUser.role === 'admin') return true;
+    if (!currentUser.permissions) return true;
+    return currentUser.permissions.includes(app.permission);
+  });
 
   async function handleCreateAnnouncement(e: FormEvent) {
     e.preventDefault();
@@ -150,13 +213,75 @@ export default function DashboardPage() {
 
   return (
     <AppShell fullWidth>
-      <header className="mb-6">
-        <h1 className="text-2xl font-semibold tracking-tight">Přehled portálu</h1>
-        <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-          Fáze 1 (MVP) – Plný stack: PostgreSQL + pgvector, Redis + BullMQ, SuperOffice Editor a PWA.
-        </p>
+      <header className="mb-6 flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight">
+            {homeMode === 'launcher' ? t('home.launcherTitle') : t('home.dashboardTitle')}
+          </h1>
+          <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+            {homeMode === 'launcher' ? t('home.launcherSubtitle') : t('home.dashboardSubtitle')}
+          </p>
+        </div>
+
+        <div
+          className="inline-flex rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-1 shadow-xs"
+          role="group"
+          aria-label="Přepínač úvodní obrazovky"
+        >
+          <button
+            type="button"
+            onClick={() => switchHomeMode('dashboard')}
+            className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-medium transition-colors cursor-pointer ${
+              homeMode === 'dashboard'
+                ? 'bg-blue-600 text-white shadow-xs'
+                : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+            }`}
+          >
+            <LayoutDashboard className="h-4 w-4" aria-hidden="true" />
+            {t('home.modeDashboard')}
+          </button>
+          <button
+            type="button"
+            onClick={() => switchHomeMode('launcher')}
+            className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-medium transition-colors cursor-pointer ${
+              homeMode === 'launcher'
+                ? 'bg-blue-600 text-white shadow-xs'
+                : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+            }`}
+          >
+            <LayoutGrid className="h-4 w-4" aria-hidden="true" />
+            {t('home.modeLauncher')}
+          </button>
+        </div>
       </header>
 
+      {homeMode === 'launcher' ? (
+        <section className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-4 gap-4 sm:gap-5 pb-8">
+          {visibleLauncherApps.map((app) => {
+            const Icon = app.icon;
+            return (
+              <Link
+                key={app.href}
+                href={app.href}
+                className="group flex flex-col items-center justify-center text-center rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 sm:p-8 shadow-xs hover:shadow-md hover:border-blue-400 dark:hover:border-blue-600 hover:-translate-y-0.5 transition-all"
+              >
+                <span
+                  className={`inline-flex h-16 w-16 sm:h-20 sm:w-20 items-center justify-center rounded-2xl shadow-sm mb-4 transition-transform group-hover:scale-105 ${app.color}`}
+                >
+                  <Icon className="h-8 w-8 sm:h-10 sm:w-10" aria-hidden="true" />
+                </span>
+                <span className="text-base sm:text-lg font-semibold text-slate-900 dark:text-slate-100">
+                  {t(app.labelKey)}
+                </span>
+                <span className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                  {t(app.descKey)}
+                </span>
+              </Link>
+            );
+          })}
+        </section>
+      ) : (
+      <>
       <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4 mb-8">
         {cards.map((card) => {
           const Icon = card.icon;
@@ -485,6 +610,8 @@ export default function DashboardPage() {
           </div>
         </form>
       </dialog>
+      </>
+      )}
     </AppShell>
   );
 }

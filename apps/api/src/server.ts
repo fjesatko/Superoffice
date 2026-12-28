@@ -4,10 +4,12 @@ import cors from '@fastify/cors';
 import multipart from '@fastify/multipart';
 import { config } from './config.js';
 import { runMigrations } from './db/index.js';
-import { ensureAdminUser } from './lib/auth.js';
+import { ensureAdminUser, ensureDefaultRoles } from './lib/auth.js';
 import { ensureStorageDir } from './lib/storage.js';
+import { startNasAutoSync } from './lib/nasSync.js';
 import { healthRoutes } from './routes/health.js';
 import { authRoutes } from './routes/auth.js';
+import { rolesRoutes } from './routes/roles.js';
 import { filesRoutes } from './routes/files.js';
 import { onlyOfficeRoutes } from './routes/onlyoffice.js';
 import { settingsRoutes } from './routes/settings.js';
@@ -25,12 +27,14 @@ import { searchRoutes } from './routes/search.js';
 async function bootstrap() {
   await ensureStorageDir();
   await runMigrations();
+  await ensureDefaultRoles();
   await ensureAdminUser();
+  startNasAutoSync();
 
   const app = Fastify({ logger: true });
 
   await app.register(cors, {
-    origin: [config.publicWebUrl, 'http://localhost:6700', 'http://127.0.0.1:6700'],
+    origin: true,
     credentials: true,
     methods: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization'],
@@ -44,6 +48,7 @@ async function bootstrap() {
 
   await app.register(healthRoutes);
   await app.register(authRoutes);
+  await app.register(rolesRoutes);
   await app.register(filesRoutes);
   await app.register(onlyOfficeRoutes);
   await app.register(settingsRoutes);

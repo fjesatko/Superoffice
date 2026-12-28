@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { config } from '../config.js';
 import { pool, logAudit } from '../db/index.js';
-import { requireAuth } from '../lib/auth.js';
+import { hasPermission, requireAuth } from '../lib/auth.js';
 import {
   getDocumentType,
   signFileAccessToken,
@@ -31,7 +31,7 @@ export async function onlyOfficeRoutes(app: FastifyInstance): Promise<void> {
 
     const dlToken = signFileAccessToken(file.id, 'download');
     const cbToken = signFileAccessToken(file.id, 'callback');
-    const canEdit = user.role !== 'external';
+    const canEdit = hasPermission(user, 'files_edit');
 
     const payload = {
       documentType: docType,
@@ -128,27 +128,28 @@ export async function onlyOfficeRoutes(app: FastifyInstance): Promise<void> {
       const data = Buffer.from(await response.arrayBuffer());
 
       const currentRes = await pool.query(
-        `SELECT extension, version FROM files WHERE id = $1 LIMIT 1`,
+        `SELECT extension, version, storage_key, nas_root FROM files WHERE id = $1 LIMIT 1`,
         [fileId]
       );
       const current = currentRes.rows[0];
       if (!current) return reply.code(404).send({ error: 1 });
 
       const nextVersion = Number(current.version) + 1;
-      const newStorageKey = generateStorageKey(current.extension);
+      // U souborů navázaných na složku NASu přepisujeme přímo originál, aby nezmizel ze složky uživatele
+      const targetStorageKey = current.nas_root ? current.storage_key : generateStorageKey(current.extension);
       const newOnlyOfficeKey = crypto.randomUUID();
-      await saveBuffer(newStorageKey, data);
+      await saveBuffer(targetStorageKey, data);
 
       await pool.query(
         `UPDATE files
          SET storage_key = $1, size_bytes = $2, version = $3, onlyoffice_key = $4, updated_at = NOW()
          WHERE id = $5`,
-        [newStorageKey, data.length, nextVersion, newOnlyOfficeKey, fileId]
+        [targetStorageKey, data.length, nextVersion, newOnlyOfficeKey, fileId]
       );
       await pool.query(
         `INSERT INTO file_versions (file_id, version, storage_key, size_bytes)
          VALUES ($1, $2, $3, $4)`,
-        [fileId, nextVersion, newStorageKey, data.length]
+        [fileId, nextVersion, targetStorageKey, data.length]
       );
       await logAudit(null, 'onlyoffice.save', 'file', fileId, {
         version: nextVersion,

@@ -5,3 +5,10 @@ dist/
 data/
 *.log
 .DS_Store
+**/.DS_Store
+@eaDir/
+**/@eaDir/
+#recycle/
+**/#recycle/
+**/._*
+*.tsbuildinfo

@@ -2,15 +2,24 @@
 
 import { FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import type { FileItem, FolderItem, MailAccountItem, ShareLinkItem } from '@superoffice/shared';
 import { AppShell } from '@/components/AppShell';
 import { API_URL, apiFetch, formatBytes } from '@/lib/api';
+import { useI18n } from '@/lib/i18n';
 import {
   Folder,
   FolderPlus,
   FilePlus2,
   Upload,
   FileText,
+  FileSpreadsheet,
+  Presentation,
+  FileImage,
+  FileArchive,
+  FileCode2,
+  FileVideo,
+  FileAudio,
   Download,
   Share2,
   Trash2,
@@ -21,6 +30,82 @@ import {
   Send,
   Link2,
 } from 'lucide-react';
+
+function getFileIconMeta(file: FileItem): {
+  icon: typeof FileText;
+  cls: string;
+  label: string;
+} {
+  const ext = (file.extension || file.name.split('.').pop() || '').toLowerCase();
+  if (['doc', 'docx', 'odt', 'rtf'].includes(ext)) {
+    return {
+      icon: FileText,
+      cls: 'bg-blue-100 text-blue-700 dark:bg-blue-950/70 dark:text-blue-300',
+      label: ext === 'odt' ? 'Writer' : 'Word',
+    };
+  }
+  if (['xls', 'xlsx', 'ods', 'csv'].includes(ext)) {
+    return {
+      icon: FileSpreadsheet,
+      cls: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/70 dark:text-emerald-300',
+      label: ext === 'ods' ? 'Calc' : 'Excel',
+    };
+  }
+  if (['ppt', 'pptx', 'odp'].includes(ext)) {
+    return {
+      icon: Presentation,
+      cls: 'bg-orange-100 text-orange-700 dark:bg-orange-950/70 dark:text-orange-300',
+      label: ext === 'odp' ? 'Impress' : 'Prezentace',
+    };
+  }
+  if (ext === 'pdf') {
+    return {
+      icon: FileText,
+      cls: 'bg-red-100 text-red-700 dark:bg-red-950/70 dark:text-red-300',
+      label: 'PDF',
+    };
+  }
+  if (['png', 'jpg', 'jpeg', 'webp', 'gif', 'svg', 'bmp', 'ico'].includes(ext)) {
+    return {
+      icon: FileImage,
+      cls: 'bg-indigo-100 text-indigo-700 dark:bg-indigo-950/70 dark:text-indigo-300',
+      label: 'Obrázek',
+    };
+  }
+  if (['zip', 'rar', '7z', 'tar', 'gz'].includes(ext)) {
+    return {
+      icon: FileArchive,
+      cls: 'bg-amber-100 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300',
+      label: 'Archiv',
+    };
+  }
+  if (['json', 'xml', 'js', 'ts', 'tsx', 'jsx', 'html', 'css', 'sql', 'yml', 'yaml', 'sh'].includes(ext)) {
+    return {
+      icon: FileCode2,
+      cls: 'bg-cyan-100 text-cyan-700 dark:bg-cyan-950/70 dark:text-cyan-300',
+      label: ext.toUpperCase(),
+    };
+  }
+  if (['mp4', 'mov', 'mkv', 'webm', 'avi'].includes(ext)) {
+    return {
+      icon: FileVideo,
+      cls: 'bg-pink-100 text-pink-700 dark:bg-pink-950/70 dark:text-pink-300',
+      label: 'Video',
+    };
+  }
+  if (['mp3', 'wav', 'ogg', 'm4a', 'flac'].includes(ext)) {
+    return {
+      icon: FileAudio,
+      cls: 'bg-purple-100 text-purple-700 dark:bg-purple-950/70 dark:text-purple-300',
+      label: 'Audio',
+    };
+  }
+  return {
+    icon: FileText,
+    cls: 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300',
+    label: ext ? ext.toUpperCase() : 'Soubor',
+  };
+}
 
 interface DirectoryUser {
   id: string;
@@ -50,6 +135,8 @@ function isDesignEditable(file: { name: string; extension: string }): boolean {
 }
 
 export default function FilesPage() {
+  const router = useRouter();
+  const { t } = useI18n();
   const [viewScope, setViewScope] = useState<'mine' | 'shared'>('mine');
   const [folders, setFolders] = useState<FolderItem[]>([]);
   const [files, setFiles] = useState<FileWithShares[]>([]);
@@ -155,29 +242,38 @@ export default function FilesPage() {
     }
   }
 
-  async function handleCreateDocument(e: FormEvent) {
-    e.preventDefault();
-    if (!newDocName.trim()) return;
+  async function quickCreateDocument(type: 'docx' | 'xlsx' | 'pptx' | 'txt') {
+    const defaultNames = {
+      docx: 'Nový dokument',
+      xlsx: 'Nová tabulka',
+      pptx: 'Nová prezentace',
+      txt: 'Nový text',
+    };
+    const finalName = newDocName.trim() || defaultNames[type];
     setBusy(true);
     setMessage(null);
     try {
       const res = await apiFetch<{ file: FileItem }>('/files/create', {
         method: 'POST',
         body: JSON.stringify({
-          name: newDocName.trim(),
-          type: newDocType,
+          name: finalName,
+          type,
           folderId: currentFolder?.id ?? null,
         }),
       });
       setNewDocName('');
       docDialogRef.current?.close();
-      await loadData(currentFolder?.id ?? null, search, viewScope);
-      setMessage(`Dokument „${res.file.name}“ byl vytvořen.`);
+      router.push(`/editor/${res.file.id}`);
     } catch (err) {
       setMessage(err instanceof Error ? err.message : 'Dokument se nepodařilo vytvořit.');
     } finally {
       setBusy(false);
     }
+  }
+
+  async function handleCreateDocument(e: FormEvent) {
+    e.preventDefault();
+    await quickCreateDocument(newDocType);
   }
 
   async function handleUpload(file: File | undefined) {
@@ -305,7 +401,7 @@ export default function FilesPage() {
     <AppShell fullWidth>
       <header className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 mb-5">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight">Soubory a Office</h1>
+          <h1 className="text-2xl font-semibold tracking-tight">{t('files.title')}</h1>
           <div className="mt-2 flex flex-wrap items-center gap-2">
             <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-0.5 text-xs font-medium">
               <button
@@ -315,7 +411,7 @@ export default function FilesPage() {
                   viewScope === 'mine' ? 'bg-slate-900 text-white dark:bg-blue-600' : 'text-slate-600 dark:text-slate-400'
                 }`}
               >
-                Moje úložiště
+                {t('files.mine')}
               </button>
               <button
                 type="button"
@@ -324,7 +420,7 @@ export default function FilesPage() {
                   viewScope === 'shared' ? 'bg-slate-900 text-white dark:bg-blue-600' : 'text-slate-600 dark:text-slate-400'
                 }`}
               >
-                Sdíleno se mnou
+                {t('files.shared')}
               </button>
             </div>
 
@@ -357,7 +453,7 @@ export default function FilesPage() {
             className="inline-flex items-center gap-2 rounded-lg border border-blue-300 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 px-3 py-2 text-sm font-medium hover:bg-blue-100 dark:hover:bg-blue-950/70 cursor-pointer"
           >
             <FilePlus2 className="h-4 w-4" aria-hidden="true" />
-            Nový dokument
+            {t('files.newDoc')}
           </button>
 
           <button
@@ -366,7 +462,7 @@ export default function FilesPage() {
             className="inline-flex items-center gap-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm font-medium hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
           >
             <FolderPlus className="h-4 w-4" aria-hidden="true" />
-            Nová složka
+            {t('files.newFolder')}
           </button>
 
           <button
@@ -376,7 +472,7 @@ export default function FilesPage() {
             className="inline-flex items-center gap-2 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white px-3 py-2 text-sm font-medium cursor-pointer"
           >
             <Upload className="h-4 w-4" aria-hidden="true" />
-            Nahrát soubor
+            {t('files.upload')}
           </button>
           <input
             ref={fileInputRef}
@@ -450,33 +546,43 @@ export default function FilesPage() {
                 </td>
               </tr>
             ) : (
-              files.map((file) => (
-                <tr key={file.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+              files.map((file) => {
+                const iconMeta = getFileIconMeta(file);
+                const FileIcon = iconMeta.icon;
+                const openFile = () => {
+                  if (file.isOfficeEditable) {
+                    router.push(`/editor/${file.id}`);
+                  } else if (isDesignEditable(file)) {
+                    router.push(`/design?fileId=${file.id}&name=${encodeURIComponent(file.name)}`);
+                  } else {
+                    window.open(`${API_URL}/files/${file.id}/download`, '_blank', 'noopener,noreferrer');
+                  }
+                };
+                return (
+                <tr
+                  key={file.id}
+                  onClick={openFile}
+                  className="hover:bg-slate-50 dark:hover:bg-slate-800/50 cursor-pointer transition-colors"
+                >
                   <td className="px-4 py-3">
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <FileText className="h-4 w-4 text-slate-400 shrink-0" aria-hidden="true" />
-                      {file.isOfficeEditable ? (
-                        <Link
-                          href={`/editor/${file.id}`}
-                          className="font-medium truncate max-w-[260px] hover:text-blue-600 hover:underline"
-                        >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <span
+                        className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${iconMeta.cls}`}
+                        title={iconMeta.label}
+                      >
+                        <FileIcon className="h-4 w-4" aria-hidden="true" />
+                      </span>
+                      <div className="min-w-0">
+                        <div className="font-medium truncate max-w-[260px] text-slate-900 dark:text-slate-100">
                           {file.name}
-                        </Link>
-                      ) : isDesignEditable(file) ? (
-                        <Link
-                          href={`/design?fileId=${file.id}&name=${encodeURIComponent(file.name)}`}
-                          className="font-medium truncate max-w-[260px] hover:text-indigo-600 hover:underline"
-                        >
-                          {file.name}
-                        </Link>
-                      ) : (
-                        <span className="font-medium truncate max-w-[260px]">{file.name}</span>
-                      )}
+                        </div>
+                        <div className="text-[11px] text-slate-400">{iconMeta.label}</div>
+                      </div>
                     </div>
                   </td>
                   <td className="px-4 py-3 whitespace-nowrap text-slate-500">{formatBytes(file.sizeBytes)}</td>
                   <td className="px-4 py-3 whitespace-nowrap text-slate-500">v{file.version}</td>
-                  <td className="px-4 py-3 hidden md:table-cell">
+                  <td className="px-4 py-3 hidden md:table-cell" onClick={(e) => e.stopPropagation()}>
                     {viewScope === 'shared' ? (
                       <span className="inline-flex items-center rounded-full bg-blue-50 dark:bg-blue-950/60 px-2 py-0.5 text-[11px] font-medium text-blue-700 dark:text-blue-300">
                         Sdíleno se mnou ({file.permission === 'edit' ? 'úpravy' : 'čtení'})
@@ -511,7 +617,7 @@ export default function FilesPage() {
                   <td className="px-4 py-3 whitespace-nowrap text-slate-500 hidden sm:table-cell">
                     {file.uploadedBy}
                   </td>
-                  <td className="px-4 py-3">
+                  <td className="px-4 py-3" onClick={(e) => e.stopPropagation()}>
                     <div className="flex items-center justify-end gap-1.5">
                       {file.isOfficeEditable && (
                         <Link
@@ -557,7 +663,8 @@ export default function FilesPage() {
                     </div>
                   </td>
                 </tr>
-              ))
+                );
+              })
             )}
           </tbody>
         </table>
@@ -566,53 +673,57 @@ export default function FilesPage() {
       {/* Native modal dialog: Nový dokument */}
       <dialog
         ref={docDialogRef}
-        className="m-auto w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-6 text-slate-900 dark:text-slate-100 shadow-xl"
+        className="fixed inset-0 m-auto w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-6 text-slate-900 dark:text-slate-100 shadow-2xl backdrop:bg-slate-900/50 backdrop:backdrop-blur-[2px]"
       >
-        <h2 className="text-lg font-semibold mb-4">Vytvořit nový dokument</h2>
-        <form onSubmit={handleCreateDocument} className="space-y-3">
+        <h2 className="text-lg font-semibold mb-1">Nový dokument</h2>
+        <p className="text-xs text-slate-500 mb-4">Klikni na typ souboru — rovnou se vytvoří a otevře v ONLYOFFICE.</p>
+        <form onSubmit={handleCreateDocument} className="space-y-4">
           <div>
-            <label htmlFor="docName" className="block text-sm font-medium mb-1">
-              Název dokumentu
+            <label htmlFor="docName" className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+              Název dokumentu (volitelný)
             </label>
             <input
               id="docName"
-              required
               value={newDocName}
               onChange={(e) => setNewDocName(e.target.value)}
-              placeholder="např. Cenová nabídka"
+              placeholder="např. Cenová nabídka (nebo nech prázdné)"
               className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm"
             />
           </div>
-          <div>
-            <label htmlFor="docType" className="block text-sm font-medium mb-1">
-              Typ dokumentu
-            </label>
-            <select
-              id="docType"
-              value={newDocType}
-              onChange={(e) => setNewDocType(e.target.value as 'docx' | 'xlsx' | 'pptx' | 'txt')}
-              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm"
-            >
-              <option value="docx">Word dokument (.docx)</option>
-              <option value="xlsx">Excel tabulka (.xlsx)</option>
-              <option value="pptx">PowerPoint prezentace (.pptx)</option>
-              <option value="txt">Textový soubor (.txt)</option>
-            </select>
+          <div className="grid grid-cols-2 gap-2.5">
+            {(
+              [
+                { type: 'docx', label: 'Word', ext: '.docx', cls: 'border-blue-200 bg-blue-50/70 text-blue-800 hover:bg-blue-100 dark:border-blue-900 dark:bg-blue-950/50 dark:text-blue-200', icon: FileText },
+                { type: 'xlsx', label: 'Excel', ext: '.xlsx', cls: 'border-emerald-200 bg-emerald-50/70 text-emerald-800 hover:bg-emerald-100 dark:border-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-200', icon: FileSpreadsheet },
+                { type: 'pptx', label: 'Prezentace', ext: '.pptx', cls: 'border-orange-200 bg-orange-50/70 text-orange-800 hover:bg-orange-100 dark:border-orange-900 dark:bg-orange-950/50 dark:text-orange-200', icon: Presentation },
+                { type: 'txt', label: 'Text', ext: '.txt', cls: 'border-slate-200 bg-slate-50 text-slate-800 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200', icon: FileText },
+              ] as const
+            ).map((opt) => {
+              const Icon = opt.icon;
+              return (
+                <button
+                  key={opt.type}
+                  type="button"
+                  disabled={busy}
+                  onClick={() => quickCreateDocument(opt.type)}
+                  className={`flex items-center gap-3 rounded-xl border p-3 text-left transition-colors cursor-pointer disabled:opacity-50 ${opt.cls}`}
+                >
+                  <Icon className="h-6 w-6 shrink-0" aria-hidden="true" />
+                  <div>
+                    <div className="text-sm font-semibold leading-tight">{opt.label}</div>
+                    <div className="text-[11px] opacity-75">{opt.ext}</div>
+                  </div>
+                </button>
+              );
+            })}
           </div>
-          <div className="flex justify-end gap-2 pt-2">
+          <div className="flex justify-end gap-2 pt-1">
             <button
               type="button"
               onClick={() => docDialogRef.current?.close()}
               className="rounded-lg border border-slate-300 dark:border-slate-700 px-3 py-1.5 text-sm cursor-pointer"
             >
               Zrušit
-            </button>
-            <button
-              type="submit"
-              disabled={busy}
-              className="rounded-lg bg-blue-600 hover:bg-blue-700 text-white px-4 py-1.5 text-sm font-medium cursor-pointer"
-            >
-              Vytvořit
             </button>
           </div>
         </form>

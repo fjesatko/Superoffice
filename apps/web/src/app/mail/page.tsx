@@ -13,6 +13,7 @@ import type {
 } from '@superoffice/shared';
 import { AppShell } from '@/components/AppShell';
 import { API_URL, apiFetch, formatBytes } from '@/lib/api';
+import { useI18n } from '@/lib/i18n';
 import {
   Mail,
   Inbox,
@@ -100,7 +101,63 @@ function escapeHtml(text: string): string {
     .replace(/"/g, '&quot;');
 }
 
+const AVATAR_PALETTE = [
+  'bg-blue-600 text-white',
+  'bg-indigo-600 text-white',
+  'bg-violet-600 text-white',
+  'bg-emerald-600 text-white',
+  'bg-teal-600 text-white',
+  'bg-amber-600 text-white',
+  'bg-rose-600 text-white',
+  'bg-sky-600 text-white',
+];
+
+function getAvatarProps(nameOrEmail: string): { initials: string; cls: string } {
+  const clean = (nameOrEmail || '?').replace(/["'<>]/g, '').trim();
+  const parts = clean.split(/[\s.@_-]+/).filter(Boolean);
+  const initials =
+    parts.length >= 2
+      ? `${parts[0][0]}${parts[1][0]}`.toUpperCase()
+      : clean.slice(0, 2).toUpperCase() || '?';
+  let hash = 0;
+  for (let i = 0; i < clean.length; i++) {
+    hash = (hash * 31 + clean.charCodeAt(i)) | 0;
+  }
+  return {
+    initials,
+    cls: AVATAR_PALETTE[Math.abs(hash) % AVATAR_PALETTE.length],
+  };
+}
+
+function formatSmartDate(dateStr: string | null | undefined): string {
+  if (!dateStr) return '';
+  const d = new Date(dateStr);
+  if (Number.isNaN(d.getTime())) return '';
+  const now = new Date();
+  const sameDay =
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate();
+  if (sameDay) {
+    return d.toLocaleTimeString('cs-CZ', { hour: '2-digit', minute: '2-digit' });
+  }
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  if (
+    d.getFullYear() === yesterday.getFullYear() &&
+    d.getMonth() === yesterday.getMonth() &&
+    d.getDate() === yesterday.getDate()
+  ) {
+    return 'Včera';
+  }
+  if (d.getFullYear() === now.getFullYear()) {
+    return d.toLocaleDateString('cs-CZ', { day: 'numeric', month: 'numeric' });
+  }
+  return d.toLocaleDateString('cs-CZ', { day: 'numeric', month: 'numeric', year: 'numeric' });
+}
+
 export default function MailPage() {
+  const { t } = useI18n();
   const [accounts, setAccounts] = useState<MailAccountItem[]>([]);
   const [selectedAccountId, setSelectedAccountId] = useState<string | null>(null);
   const [folders, setFolders] = useState<MailFolderItem[]>([]);
@@ -855,13 +912,24 @@ export default function MailPage() {
           </button>
         </div>
       ) : (
-        /* Full-width Configurable Mail Client */
-        <div className="flex flex-col lg:flex-row rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden h-[calc(100vh-118px)] min-h-[540px]">
-          {/* Pane 1: Account & Folders */}
-          <aside className="lg:w-56 shrink-0 border-b lg:border-b-0 lg:border-r border-slate-200 dark:border-slate-800 p-3 bg-slate-50/70 dark:bg-slate-950/40 space-y-4 overflow-y-auto">
+        /* Modern 3-pane Pro Mail Client */
+        <div className="flex flex-col lg:flex-row rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm overflow-hidden h-[calc(100vh-118px)] min-h-[580px]">
+          {/* Pane 1: Compose, Account & Folders */}
+          <aside className="lg:w-60 shrink-0 border-b lg:border-b-0 lg:border-r border-slate-200/80 dark:border-slate-800 p-3.5 bg-slate-50/90 dark:bg-slate-950/60 flex flex-col gap-4 overflow-y-auto">
+            {selectedAccount && (
+              <button
+                type="button"
+                onClick={() => openComposer('new')}
+                className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white px-4 py-2.5 text-sm font-semibold shadow-sm transition-all cursor-pointer"
+              >
+                <Plus className="h-4 w-4" aria-hidden="true" />
+                {t('mail.new')}
+              </button>
+            )}
+
             <div>
-              <label htmlFor="accSelect" className="block text-[10px] font-semibold uppercase tracking-wider text-slate-500 mb-1.5 px-1">
-                Schránka
+              <label htmlFor="accSelect" className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400 mb-1.5 px-1.5">
+                {t('mail.activeAccount')}
               </label>
               <select
                 id="accSelect"
@@ -870,7 +938,7 @@ export default function MailPage() {
                   setSelectedAccountId(e.target.value);
                   setActiveFolder('INBOX');
                 }}
-                className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs font-medium"
+                className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-medium shadow-xs focus:outline-none focus:ring-2 focus:ring-blue-500"
               >
                 {accounts.map((a) => (
                   <option key={a.id} value={a.id}>
@@ -880,9 +948,9 @@ export default function MailPage() {
               </select>
             </div>
 
-            <div>
-              <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 mb-1.5 px-1">
-                Složky
+            <div className="flex-1">
+              <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 mb-1.5 px-1.5">
+                {t('mail.folders')}
               </p>
               <ul className="space-y-0.5">
                 {(folders.length > 0
@@ -896,18 +964,24 @@ export default function MailPage() {
                       <button
                         type="button"
                         onClick={() => setActiveFolder(f.path)}
-                        className={`w-full flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                        className={`w-full flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs font-medium transition-all cursor-pointer ${
                           active
-                            ? 'bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300'
-                            : 'text-slate-700 hover:bg-slate-200/60 dark:text-slate-300 dark:hover:bg-slate-800'
+                            ? 'bg-blue-600 text-white shadow-xs'
+                            : 'text-slate-700 hover:bg-white dark:text-slate-300 dark:hover:bg-slate-800/80'
                         }`}
                       >
-                        <span className="flex items-center gap-2 truncate">
-                          <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        <span className="flex items-center gap-2.5 truncate">
+                          <Icon className={`h-4 w-4 shrink-0 ${active ? 'text-white' : 'text-slate-400'}`} aria-hidden="true" />
                           <span className="truncate">{f.name}</span>
                         </span>
                         {f.unseen > 0 && (
-                          <span className="rounded-full bg-blue-600 text-white px-1.5 py-0.5 text-[10px] leading-none font-semibold">
+                          <span
+                            className={`rounded-full px-2 py-0.5 text-[10px] leading-none font-bold ${
+                              active
+                                ? 'bg-white/25 text-white'
+                                : 'bg-blue-100 text-blue-700 dark:bg-blue-950 dark:text-blue-300'
+                            }`}
+                          >
                             {f.unseen}
                           </span>
                         )}
@@ -917,6 +991,15 @@ export default function MailPage() {
                 })}
               </ul>
             </div>
+
+            <button
+              type="button"
+              onClick={() => accountsDialogRef.current?.showModal()}
+              className="mt-auto w-full inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 px-3 py-2 text-xs font-medium text-slate-600 dark:text-slate-300 cursor-pointer"
+            >
+              <Settings2 className="h-3.5 w-3.5" aria-hidden="true" />
+              {t('mail.manageAccounts')} ({accounts.length})
+            </button>
           </aside>
 
           {/* Content wrapper switching between vertical / horizontal / list */}
@@ -990,76 +1073,108 @@ export default function MailPage() {
                   </div>
                 </div>
 
-                <div className="flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+                <div className="flex-1 overflow-y-auto divide-y divide-slate-100/80 dark:divide-slate-800/80">
                   {filteredMessages.length === 0 ? (
-                    <p className="p-8 text-center text-xs text-slate-500">
-                      {busy ? 'Načítám zprávy…' : 'Žádné zprávy v této složce.'}
-                    </p>
+                    <div className="p-10 text-center">
+                      <Inbox className="h-8 w-8 mx-auto text-slate-300 dark:text-slate-600 mb-2" aria-hidden="true" />
+                      <p className="text-xs font-medium text-slate-500">
+                        {busy ? 'Načítám zprávy…' : 'Žádné zprávy v této složce.'}
+                      </p>
+                    </div>
                   ) : (
                     filteredMessages.map((msg) => {
                       const selected = activeMessage?.uid === msg.uid;
+                      const av = getAvatarProps(msg.from || msg.fromAddress || '?');
                       return (
                         <div
                           key={msg.uid}
                           onClick={() => openMessage(msg)}
                           onDoubleClick={() => openReplyForMessage(msg)}
                           title="Dvojklikem otevřeš okno pro odpověď"
-                          className={`px-3 cursor-pointer transition-colors ${
-                            density === 'compact' ? 'py-1.5' : 'py-2.5'
+                          className={`group relative flex items-start gap-3 px-3.5 cursor-pointer transition-all border-l-[3px] ${
+                            density === 'compact' ? 'py-2' : 'py-3'
                           } ${
                             selected
-                              ? 'bg-blue-50 dark:bg-blue-950/40'
-                              : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                              ? 'bg-blue-50/80 dark:bg-blue-950/40 border-l-blue-600'
+                              : !msg.seen
+                              ? 'bg-white dark:bg-slate-900 border-l-blue-400/70 hover:bg-slate-50 dark:hover:bg-slate-800/50'
+                              : 'bg-transparent border-l-transparent hover:bg-slate-50 dark:hover:bg-slate-800/40'
                           }`}
                         >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="flex items-center gap-1.5 min-w-0">
-                              {!msg.seen && (
-                                <span className="h-2 w-2 rounded-full bg-blue-600 shrink-0" aria-label="Nepřečteno" />
-                              )}
-                              <span className={`text-xs truncate ${msg.seen ? 'font-medium text-slate-700 dark:text-slate-300' : 'font-bold text-slate-900 dark:text-white'}`}>
-                                {msg.from}
-                              </span>
-                            </span>
-                            <button
-                              type="button"
-                              onClick={(e) => toggleFlag(msg, e)}
-                              className="shrink-0 text-slate-400 hover:text-amber-500 cursor-pointer"
-                              title={msg.flagged ? 'Odebrat hvězdičku' : 'Označit hvězdičkou'}
+                          {density === 'comfortable' && (
+                            <span
+                              className={`mt-0.5 inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-xs font-bold shadow-xs ${av.cls}`}
                             >
-                              <Star
-                                className={`h-3.5 w-3.5 ${msg.flagged ? 'fill-amber-400 text-amber-500' : ''}`}
-                                aria-hidden="true"
-                              />
-                            </button>
-                          </div>
-                          <div className="flex items-center gap-1.5 mt-0.5">
-                            <p className={`text-xs truncate flex-1 ${msg.seen ? 'text-slate-600 dark:text-slate-400' : 'font-semibold text-slate-900 dark:text-white'}`}>
-                              {msg.subject}
-                            </p>
-                            {msg.triage && (
-                              <span
-                                className={`shrink-0 rounded px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide ${
-                                  msg.triage.priority === 'high'
-                                    ? 'bg-red-100 text-red-700 dark:bg-red-950 dark:text-red-300'
-                                    : msg.triage.priority === 'low'
-                                    ? 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400'
-                                    : 'bg-blue-50 text-blue-600 dark:bg-blue-950/60 dark:text-blue-300'
+                              {av.initials}
+                            </span>
+                          )}
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="flex items-center gap-1.5 min-w-0">
+                                {!msg.seen && (
+                                  <span className="h-2 w-2 rounded-full bg-blue-600 shrink-0" aria-label="Nepřečteno" />
+                                )}
+                                <span
+                                  className={`text-[13px] truncate ${
+                                    msg.seen
+                                      ? 'font-medium text-slate-700 dark:text-slate-300'
+                                      : 'font-bold text-slate-950 dark:text-white'
+                                  }`}
+                                >
+                                  {msg.from}
+                                </span>
+                              </span>
+                              <span className="flex items-center gap-1 shrink-0">
+                                <span className={`text-[10px] ${!msg.seen ? 'font-semibold text-blue-600 dark:text-blue-400' : 'text-slate-400'}`}>
+                                  {formatSmartDate(msg.date)}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={(e) => toggleFlag(msg, e)}
+                                  className={`p-0.5 rounded transition-opacity cursor-pointer ${
+                                    msg.flagged
+                                      ? 'opacity-100 text-amber-500'
+                                      : 'opacity-0 group-hover:opacity-100 text-slate-400 hover:text-amber-500'
+                                  }`}
+                                  title={msg.flagged ? 'Odebrat hvězdičku' : 'Označit hvězdičkou'}
+                                >
+                                  <Star
+                                    className={`h-3.5 w-3.5 ${msg.flagged ? 'fill-amber-400 text-amber-500' : ''}`}
+                                    aria-hidden="true"
+                                  />
+                                </button>
+                              </span>
+                            </div>
+
+                            <div className="flex items-center gap-1.5 mt-0.5">
+                              <p
+                                className={`text-xs truncate flex-1 ${
+                                  msg.seen
+                                    ? 'text-slate-600 dark:text-slate-400'
+                                    : 'font-semibold text-slate-900 dark:text-slate-100'
                                 }`}
                               >
-                                {msg.triage.priority === 'high'
-                                  ? 'Důležité'
-                                  : msg.triage.priority === 'low'
-                                  ? 'Nízká'
-                                  : 'Běžné'}
-                              </span>
-                            )}
+                                {msg.subject}
+                              </p>
+                              {msg.triage && (
+                                <span
+                                  className={`shrink-0 rounded-full px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide ${
+                                    msg.triage.priority === 'high'
+                                      ? 'bg-red-100 text-red-700 dark:bg-red-950 dark:text-red-300'
+                                      : msg.triage.priority === 'low'
+                                      ? 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400'
+                                      : 'bg-blue-50 text-blue-600 dark:bg-blue-950/60 dark:text-blue-300'
+                                  }`}
+                                >
+                                  {msg.triage.priority === 'high'
+                                    ? 'Důležité'
+                                    : msg.triage.priority === 'low'
+                                    ? 'Nízká'
+                                    : 'Běžné'}
+                                </span>
+                              )}
+                            </div>
                           </div>
-                          {density === 'comfortable' && (
-                            <p className="text-[10px] text-slate-400 mt-0.5">
-                              {msg.date ? new Date(msg.date).toLocaleString('cs-CZ') : ''}
-                            </p>
-                          )}
                         </div>
                       );
                     })
@@ -1089,16 +1204,21 @@ export default function MailPage() {
 
             {/* Pane 3: Reading Pane */}
             {!(layout === 'list' && !activeMessage) && (
-              <section className="flex-1 min-w-0 min-h-0 flex flex-col">
+              <section className="flex-1 min-w-0 min-h-0 flex flex-col bg-white dark:bg-slate-900">
                 {!activeMessage ? (
-                  <div className="flex-1 flex flex-col items-center justify-center p-8 text-center text-slate-400">
-                    <MailOpen className="h-10 w-10 mb-2 opacity-60" aria-hidden="true" />
-                    <p className="text-sm">Vyber zprávu ze seznamu pro zobrazení.</p>
+                  <div className="flex-1 flex flex-col items-center justify-center p-10 text-center">
+                    <span className="inline-flex h-16 w-16 items-center justify-center rounded-2xl bg-slate-100 dark:bg-slate-800 text-slate-400 mb-3">
+                      <MailOpen className="h-8 w-8" aria-hidden="true" />
+                    </span>
+                    <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">Žádná zpráva nevybrána</p>
+                    <p className="text-xs text-slate-400 mt-1 max-w-xs">
+                      Klikni na e-mail v seznamu vlevo pro zobrazení obsahu, nebo použij tlačítko Nový e-mail.
+                    </p>
                   </div>
                 ) : (
                   <>
                     {/* Action toolbar */}
-                    <div className="px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center gap-1.5 bg-slate-50/50 dark:bg-slate-950/30 shrink-0">
+                    <div className="px-5 py-2.5 border-b border-slate-200/80 dark:border-slate-800 flex flex-wrap items-center gap-1.5 bg-slate-50/70 dark:bg-slate-950/40 shrink-0">
                       {layout === 'list' && (
                         <button
                           type="button"
@@ -1112,7 +1232,7 @@ export default function MailPage() {
                       <button
                         type="button"
                         onClick={() => openComposer('reply', activeMessage)}
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white px-2.5 py-1.5 text-xs font-medium cursor-pointer"
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white px-3 py-1.5 text-xs font-semibold shadow-xs cursor-pointer"
                       >
                         <Reply className="h-3.5 w-3.5" aria-hidden="true" />
                         Odpovědět
@@ -1120,7 +1240,7 @@ export default function MailPage() {
                       <button
                         type="button"
                         onClick={() => openComposer('replyAll', activeMessage)}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                       >
                         <ReplyAll className="h-3.5 w-3.5" aria-hidden="true" />
                         Všem
@@ -1128,7 +1248,7 @@ export default function MailPage() {
                       <button
                         type="button"
                         onClick={() => openComposer('forward', activeMessage)}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                       >
                         <Forward className="h-3.5 w-3.5" aria-hidden="true" />
                         Přeposlat
@@ -1139,9 +1259,9 @@ export default function MailPage() {
                           <button
                             type="button"
                             onClick={() => setViewMode(viewMode === 'html' ? 'text' : 'html')}
-                            className="rounded-lg border border-slate-200 dark:border-slate-700 px-2 py-1 text-[11px] font-medium cursor-pointer"
+                            className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1 text-[11px] font-medium cursor-pointer"
                           >
-                            {viewMode === 'html' ? 'Text' : 'HTML'}
+                            {viewMode === 'html' ? 'Prostý text' : 'HTML'}
                           </button>
                         )}
                         <button
@@ -1175,14 +1295,16 @@ export default function MailPage() {
 
                     {/* AI Summary Banner */}
                     {activeTriage && (
-                      <div className="px-5 py-2.5 border-b border-indigo-100 dark:border-indigo-900/50 bg-indigo-50/70 dark:bg-indigo-950/30 flex items-start gap-2.5 shrink-0">
-                        <Sparkles className="h-4 w-4 text-indigo-600 dark:text-indigo-400 mt-0.5 shrink-0" aria-hidden="true" />
+                      <div className="mx-5 mt-4 rounded-xl border border-indigo-200/80 dark:border-indigo-900/60 bg-gradient-to-r from-indigo-50 to-blue-50/60 dark:from-indigo-950/40 dark:to-blue-950/20 px-4 py-3 flex items-start gap-3 shrink-0">
+                        <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-indigo-600 text-white">
+                          <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                        </span>
                         <div className="text-xs min-w-0">
                           <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="font-semibold text-indigo-900 dark:text-indigo-200">
-                              AI hodnocení: {activeTriage.category}
+                            <span className="font-semibold text-indigo-950 dark:text-indigo-200">
+                              AI shrnutí · {activeTriage.category}
                             </span>
-                            <span className="rounded bg-white/80 dark:bg-slate-900 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700 dark:text-indigo-300">
+                            <span className="rounded-full bg-white dark:bg-slate-900 px-2 py-0.5 text-[10px] font-semibold text-indigo-700 dark:text-indigo-300 ring-1 ring-inset ring-indigo-200 dark:ring-indigo-800">
                               {activeTriage.priority === 'high'
                                 ? 'Důležité'
                                 : activeTriage.priority === 'low'
@@ -1190,10 +1312,10 @@ export default function MailPage() {
                                 : 'Běžné'}
                             </span>
                           </div>
-                          <p className="text-slate-700 dark:text-slate-300 mt-0.5">{activeTriage.summary}</p>
+                          <p className="text-slate-700 dark:text-slate-300 mt-1 leading-relaxed">{activeTriage.summary}</p>
                           {activeTriage.suggestedAction && (
-                            <p className="text-indigo-700 dark:text-indigo-300 font-medium mt-0.5">
-                              Doporučená akce: {activeTriage.suggestedAction}
+                            <p className="text-indigo-700 dark:text-indigo-300 font-medium mt-1">
+                              → {activeTriage.suggestedAction}
                             </p>
                           )}
                         </div>
@@ -1201,45 +1323,63 @@ export default function MailPage() {
                     )}
 
                     {/* Header */}
-                    <div className="px-5 py-3.5 border-b border-slate-100 dark:border-slate-800 shrink-0">
-                      <h2 className="text-lg font-semibold leading-snug">{activeMessage.subject}</h2>
-                      <div className="mt-1.5 space-y-0.5 text-xs text-slate-600 dark:text-slate-400">
-                        <p>
-                          <strong className="text-slate-900 dark:text-slate-200">Od:</strong>{' '}
-                          {activeMessage.from} {activeMessage.fromAddress && `<${activeMessage.fromAddress}>`}
-                        </p>
-                        {activeMessage.to.length > 0 && (
-                          <p>
-                            <strong className="text-slate-900 dark:text-slate-200">Komu:</strong>{' '}
-                            {activeMessage.to.join(', ')}
-                          </p>
-                        )}
-                        {activeMessage.cc.length > 0 && (
-                          <p>
-                            <strong className="text-slate-900 dark:text-slate-200">Kopie:</strong>{' '}
-                            {activeMessage.cc.join(', ')}
-                          </p>
-                        )}
-                        <p>
-                          <strong className="text-slate-900 dark:text-slate-200">Datum:</strong>{' '}
-                          {activeMessage.date ? new Date(activeMessage.date).toLocaleString('cs-CZ') : '—'}
-                        </p>
+                    <div className="px-6 py-4 border-b border-slate-100 dark:border-slate-800 shrink-0">
+                      <h2 className="text-xl font-bold tracking-tight leading-snug text-slate-950 dark:text-white">
+                        {activeMessage.subject}
+                      </h2>
+                      <div className="mt-3 flex items-start gap-3">
+                        <span
+                          className={`inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-sm font-bold shadow-xs ${
+                            getAvatarProps(activeMessage.from || activeMessage.fromAddress || '?').cls
+                          }`}
+                        >
+                          {getAvatarProps(activeMessage.from || activeMessage.fromAddress || '?').initials}
+                        </span>
+                        <div className="min-w-0 flex-1 text-xs">
+                          <div className="flex flex-wrap items-baseline justify-between gap-2">
+                            <p className="font-semibold text-sm text-slate-900 dark:text-white truncate">
+                              {activeMessage.from}{' '}
+                              {activeMessage.fromAddress && (
+                                <span className="font-normal text-xs text-slate-400">
+                                  &lt;{activeMessage.fromAddress}&gt;
+                                </span>
+                              )}
+                            </p>
+                            <span className="text-[11px] text-slate-400 whitespace-nowrap">
+                              {activeMessage.date ? new Date(activeMessage.date).toLocaleString('cs-CZ') : '—'}
+                            </span>
+                          </div>
+                          <div className="mt-1 flex flex-wrap gap-x-4 gap-y-0.5 text-slate-500 dark:text-slate-400">
+                            {activeMessage.to.length > 0 && (
+                              <p className="truncate max-w-full">
+                                <span className="font-medium text-slate-600 dark:text-slate-300">Komu:</span>{' '}
+                                {activeMessage.to.join(', ')}
+                              </p>
+                            )}
+                            {activeMessage.cc.length > 0 && (
+                              <p className="truncate max-w-full">
+                                <span className="font-medium text-slate-600 dark:text-slate-300">Kopie:</span>{' '}
+                                {activeMessage.cc.join(', ')}
+                              </p>
+                            )}
+                          </div>
+                        </div>
                       </div>
 
                       {activeMessage.attachments.length > 0 && (
-                        <div className="mt-2.5 flex flex-wrap gap-2">
+                        <div className="mt-3.5 flex flex-wrap gap-2">
                           {activeMessage.attachments.map((att) => (
                             <div
                               key={att.index}
-                              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 px-2.5 py-1 text-xs"
+                              className="inline-flex items-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 px-3 py-1.5 text-xs shadow-2xs"
                             >
-                              <Paperclip className="h-3.5 w-3.5 text-slate-500 shrink-0" aria-hidden="true" />
-                              <span className="max-w-[180px] truncate font-medium">{att.filename}</span>
-                              <span className="text-slate-400">({formatBytes(att.size)})</span>
+                              <Paperclip className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400 shrink-0" aria-hidden="true" />
+                              <span className="max-w-[190px] truncate font-medium">{att.filename}</span>
+                              <span className="text-[11px] text-slate-400">{formatBytes(att.size)}</span>
                               <button
                                 type="button"
                                 onClick={() => openSaveToNasDialog(att)}
-                                className="inline-flex items-center gap-1 ml-1 rounded bg-blue-600 hover:bg-blue-700 text-white px-2 py-0.5 text-[11px] font-medium cursor-pointer"
+                                className="inline-flex items-center gap-1 ml-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white px-2.5 py-1 text-[11px] font-medium cursor-pointer"
                                 title="Uložit přílohu přímo do NAS úložiště"
                               >
                                 <HardDrive className="h-3 w-3" aria-hidden="true" />
@@ -1247,7 +1387,7 @@ export default function MailPage() {
                               </button>
                               <a
                                 href={`${API_URL}/mail/accounts/${selectedAccountId}/messages/${activeMessage.uid}/attachments/${att.index}?folder=${encodeURIComponent(activeFolder)}`}
-                                className="p-1 rounded text-slate-500 hover:bg-slate-200 dark:hover:bg-slate-700"
+                                className="p-1 rounded-lg text-slate-500 hover:bg-slate-200 dark:hover:bg-slate-700"
                                 title="Stáhnout do počítače"
                               >
                                 <Download className="h-3 w-3" aria-hidden="true" />
