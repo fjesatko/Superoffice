@@ -70,11 +70,13 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
     }
 
     const session = await createSession(user.id);
+    const xfProto = String(req.headers['x-forwarded-proto'] ?? '').split(',')[0].trim().toLowerCase();
+    const isHttps = xfProto === 'https' || req.protocol === 'https' || Boolean(req.headers.origin?.startsWith('https://'));
     reply.setCookie(config.sessionCookieName, session.token, {
       path: '/',
       httpOnly: true,
       sameSite: 'lax',
-      secure: config.publicWebUrl.startsWith('https://'),
+      secure: isHttps,
       expires: session.expiresAt,
     });
 
