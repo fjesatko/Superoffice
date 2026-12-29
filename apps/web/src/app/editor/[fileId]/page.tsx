@@ -45,6 +45,7 @@ export default function OnlyOfficeEditorPage() {
   // AI Assistant state
   const [aiOpen, setAiOpen] = useState(false);
   const [aiPrompt, setAiPrompt] = useState('');
+  const [aiFormatStyle, setAiFormatStyle] = useState<'standard' | 'formal' | 'proposal' | 'concise'>('standard');
   const [aiResult, setAiResult] = useState('');
   const [aiBusy, setAiBusy] = useState(false);
   const [aiMsg, setAiMsg] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
@@ -129,6 +130,7 @@ export default function OnlyOfficeEditorPage() {
           prompt: aiPrompt.trim(),
           documentTitle: title,
           documentType: docType,
+          formatStyle: aiFormatStyle,
         }),
       });
       setAiResult(res.text);
@@ -243,6 +245,23 @@ export default function OnlyOfficeEditorPage() {
               </div>
 
               <div>
+                <label htmlFor="aiFormatStyle" className="block text-[11px] font-medium text-slate-400 mb-1">
+                  Styl formátování
+                </label>
+                <select
+                  id="aiFormatStyle"
+                  value={aiFormatStyle}
+                  onChange={(e) => setAiFormatStyle(e.target.value as 'standard' | 'formal' | 'proposal' | 'concise')}
+                  className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                >
+                  <option value="standard">Standardní (nadpisy, tučné, odrážky)</option>
+                  <option value="formal">Formální dopis / smlouva</option>
+                  <option value="proposal">Obchodní nabídka (citace, oddělovače)</option>
+                  <option value="concise">Stručný přehled (body)</option>
+                </select>
+              </div>
+
+              <div>
                 <label htmlFor="aiDocPrompt" className="block text-[11px] font-medium text-slate-400 mb-1">
                   Jaký dokument nebo text chceš vytvořit?
                 </label>
@@ -283,6 +302,9 @@ export default function OnlyOfficeEditorPage() {
                   <label htmlFor="aiDocResult" className="block text-[11px] font-medium text-slate-400">
                     Vygenerovaný text (můžeš před vložením upravit)
                   </label>
+                  <p className="text-[10px] text-slate-500">
+                    Podporované značky: # H1, ## H2, ### H3, **tučné**, *kurzíva*, __podtržené__, ~~přeškrtnuté~~, - odrážka, 1. seznam, &gt; citace, --- čára
+                  </p>
                   <textarea
                     id="aiDocResult"
                     rows={10}

@@ -362,6 +362,7 @@ export async function settingsRoutes(app: FastifyInstance): Promise<void> {
       prompt: z.string().min(3).max(4000),
       documentTitle: z.string().max(200).optional(),
       documentType: z.enum(['word', 'cell', 'slide', 'pdf']).optional().default('word'),
+      formatStyle: z.enum(['standard', 'formal', 'proposal', 'concise']).optional().default('standard'),
     });
     const parsed = schema.safeParse(req.body);
     if (!parsed.success) {
@@ -378,10 +379,17 @@ export async function settingsRoutes(app: FastifyInstance): Promise<void> {
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (rawKey) headers.Authorization = `Bearer ${rawKey}`;
 
+    const styleHints: Record<string, string> = {
+      standard: 'Používej čisté nadpisy ("# ", "## ", "### "), odstavce, odrážky ("- "), číslované seznamy ("1. "), **tučné** a *kurzívu* tam, kde zvýší čitelnost.',
+      formal: 'Používej formální úřední/obchodní styl: věcné odstavce, datum a oslovení, jasnou strukturu bez přehnaných odrážek a zdůrazni jen klíčové údaje **tučně**.',
+      proposal: 'Používej strukturu obchodní nabídky: výrazný hlavní nadpis ("# "), podnadpisy ("## "), zvýrazněné výhody v odrážkách ("- "), citaci/důležité sdělení ("> "), oddělovače ("---") a **tučné** klíčové částky či termíny.',
+      concise: 'Piš maximálně stručně a přehledně: krátké nadpisy ("## "), bodové seznamy ("- "), **tučné** klíčové pojmy a žádné zbytečné vaty.',
+    };
+
     const sysPrompt =
       'Jsi zkušený firemní asistent v aplikaci SuperOffice. Piš čistý, profesionální, dobře strukturovaný text v jazyce požadavku uživatele (výchozí čeština). ' +
       'Nepoužívej markdown tabulky ani zbytečné úvodní komentáře typu "Zde je návrh:". ' +
-      'Pro nadpisy můžeš použít řádek začínající "# " nebo "## ", jinak piš přirozené odstavce a odrážky "- ".';
+      (styleHints[parsed.data.formatStyle] ?? styleHints.standard);
 
     const userPrompt = parsed.data.documentTitle
       ? `Dokument: ${parsed.data.documentTitle}\nTyp: ${parsed.data.documentType}\n\nPožadavek:\n${parsed.data.prompt}`
@@ -480,21 +488,72 @@ export async function settingsRoutes(app: FastifyInstance): Promise<void> {
       const existingXml = await docXmlFile.async('string');
       const escXml = (s: string) =>
         s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&apos;');
+
+      const renderInlineRuns = (input: string, baseRpr = ''): string => {
+        const tokenRe = /(\*\*[^*]+\*\*|__[^_]+__|~~[^~]+~~|<u>[^<]+<\/u>|`[^`]+`|\*[^*\n]+\*|_[^_\n]+_)/gi;
+        const parts = input.split(tokenRe);
+        return parts
+          .filter((part) => part.length > 0)
+          .map((part) => {
+            let text = part;
+            let extra = '';
+            if (part.startsWith('**') && part.endsWith('**')) {
+              text = part.slice(2, -2);
+              extra = '<w:b/>';
+            } else if (part.startsWith('__') && part.endsWith('__')) {
+              text = part.slice(2, -2);
+              extra = '<w:u w:val="single"/>';
+            } else if (part.startsWith('~~') && part.endsWith('~~')) {
+              text = part.slice(2, -2);
+              extra = '<w:strike/>';
+            } else if (/^<u>[\s\S]+<\/u>$/i.test(part)) {
+              text = part.slice(3, -4);
+              extra = '<w:u w:val="single"/>';
+            } else if (part.startsWith('`') && part.endsWith('`')) {
+              text = part.slice(1, -1);
+              extra = '<w:rFonts w:ascii="Consolas" w:hAnsi="Consolas"/><w:shd w:val="clear" w:color="auto" w:fill="F1F5F9"/>';
+            } else if (part.startsWith('*') && part.endsWith('*')) {
+              text = part.slice(1, -1);
+              extra = '<w:i/>';
+            } else if (part.startsWith('_') && part.endsWith('_')) {
+              text = part.slice(1, -1);
+              extra = '<w:i/>';
+            }
+            const rPr = baseRpr + extra;
+            const rPrXml = rPr ? `<w:rPr>${rPr}</w:rPr>` : '';
+            return `<w:r>${rPrXml}<w:t xml:space="preserve">${escXml(text)}</w:t></w:r>`;
+          })
+          .join('');
+      };
+
       const newParas = parsed.data.text
         .split(/\r?\n/)
         .map((rawLine) => {
           const line = rawLine.trim();
           if (!line) return '<w:p><w:r><w:t></w:t></w:r></w:p>';
+          if (/^---+$/.test(line)) {
+            return '<w:p><w:pPr><w:pBdr><w:bottom w:val="single" w:sz="6" w:space="4" w:color="CBD5E1"/></w:pBdr><w:spacing w:before="120" w:after="120"/></w:pPr></w:p>';
+          }
           if (line.startsWith('# ')) {
-            return `<w:p><w:r><w:rPr><w:b/><w:sz w:val="32"/><w:szCs w:val="32"/></w:rPr><w:t xml:space="preserve">${escXml(line.slice(2))}</w:t></w:r></w:p>`;
+            return `<w:p><w:pPr><w:spacing w:before="200" w:after="100"/></w:pPr>${renderInlineRuns(line.slice(2), '<w:b/><w:sz w:val="36"/><w:szCs w:val="36"/><w:color w:val="1E3A8A"/>')}</w:p>`;
           }
           if (line.startsWith('## ')) {
-            return `<w:p><w:r><w:rPr><w:b/><w:sz w:val="26"/><w:szCs w:val="26"/></w:rPr><w:t xml:space="preserve">${escXml(line.slice(3))}</w:t></w:r></w:p>`;
+            return `<w:p><w:pPr><w:spacing w:before="160" w:after="80"/></w:pPr>${renderInlineRuns(line.slice(3), '<w:b/><w:sz w:val="28"/><w:szCs w:val="28"/><w:color w:val="1E293B"/>')}</w:p>`;
+          }
+          if (line.startsWith('### ')) {
+            return `<w:p><w:pPr><w:spacing w:before="120" w:after="60"/></w:pPr>${renderInlineRuns(line.slice(4), '<w:b/><w:sz w:val="24"/><w:szCs w:val="24"/><w:color w:val="334155"/>')}</w:p>`;
+          }
+          if (line.startsWith('> ')) {
+            return `<w:p><w:pPr><w:pBdr><w:left w:val="single" w:sz="18" w:space="10" w:color="2563EB"/></w:pBdr><w:shd w:val="clear" w:color="auto" w:fill="F8FAFC"/><w:ind w:left="360"/><w:spacing w:before="80" w:after="80"/></w:pPr>${renderInlineRuns(line.slice(2), '<w:i/><w:color w:val="334155"/>')}</w:p>`;
           }
           if (line.startsWith('- ') || line.startsWith('* ')) {
-            return `<w:p><w:r><w:t xml:space="preserve">• ${escXml(line.slice(2))}</w:t></w:r></w:p>`;
+            return `<w:p><w:pPr><w:ind w:left="420" w:hanging="220"/><w:spacing w:after="60"/></w:pPr><w:r><w:t xml:space="preserve">• </w:t></w:r>${renderInlineRuns(line.slice(2))}</w:p>`;
           }
-          return `<w:p><w:r><w:t xml:space="preserve">${escXml(line)}</w:t></w:r></w:p>`;
+          const numMatch = line.match(/^(\d+)\.\s+(.*)$/);
+          if (numMatch) {
+            return `<w:p><w:pPr><w:ind w:left="420" w:hanging="260"/><w:spacing w:after="60"/></w:pPr><w:r><w:rPr><w:b/></w:rPr><w:t xml:space="preserve">${numMatch[1]}. </w:t></w:r>${renderInlineRuns(numMatch[2])}</w:p>`;
+          }
+          return `<w:p><w:pPr><w:spacing w:after="100" w:line="276" w:lineRule="auto"/></w:pPr>${renderInlineRuns(line)}</w:p>`;
         })
         .join('\n    ');
 

@@ -983,6 +983,11 @@ export const CS_TO_EN: Record<string, string> = {
   'Text byl vygenerován. Můžeš ho upravit a vložit do dokumentu.': 'Text generated. You can edit and insert it into the document.',
   'Text byl vložen přímo do dokumentu. Obnovuji editor…': 'Text inserted into the document. Reloading editor…',
   'Pro tento typ souboru zkopíruj text a vlož ho na požadované místo (Ctrl+V / ⌘V).': 'For this file type, copy the text and paste it where needed (Ctrl+V / ⌘V).',
+  'Styl formátování': 'Formatting style',
+  'Standardní (nadpisy, tučné, odrážky)': 'Standard (headings, bold, bullets)',
+  'Formální dopis / smlouva': 'Formal letter / contract',
+  'Obchodní nabídka (citace, oddělovače)': 'Business proposal (callouts, dividers)',
+  'Stručný přehled (body)': 'Concise summary (bullet points)',
 };
 
 const originalTextMap = new WeakMap<Text, string>();
