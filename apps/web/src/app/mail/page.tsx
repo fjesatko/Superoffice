@@ -165,6 +165,8 @@ export default function MailPage() {
   const [activeFolder, setActiveFolder] = useState('INBOX');
   const [messages, setMessages] = useState<MailMessageWithTriage[]>([]);
   const [activeMessage, setActiveMessage] = useState<MailMessageDetail | null>(null);
+  const [mobileView, setMobileView] = useState<'folders' | 'list' | 'message'>('list');
+  const [isDesktop, setIsDesktop] = useState(true);
   const [filter, setFilter] = useState<FilterMode>('all');
   const [groupConversations, setGroupConversations] = useState(true);
   const [expandedThreads, setExpandedThreads] = useState<Record<string, boolean>>({});
@@ -179,6 +181,14 @@ export default function MailPage() {
   const [busy, setBusy] = useState(false);
   const [aiBusy, setAiBusy] = useState(false);
   const [status, setStatus] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+
+  useEffect(() => {
+    const mq = window.matchMedia('(min-width: 1024px)');
+    const sync = () => setIsDesktop(mq.matches);
+    sync();
+    mq.addEventListener('change', sync);
+    return () => mq.removeEventListener('change', sync);
+  }, []);
 
   useEffect(() => {
     try {
@@ -207,7 +217,7 @@ export default function MailPage() {
       if (!container) return;
       const rect = container.getBoundingClientRect();
       if (layout === 'vertical') {
-        const maxW = Math.max(180, Math.floor(rect.width - 120));
+        const maxW = Math.max(180, Math.floor(rect.width - 60));
         const nextW = Math.round(Math.min(maxW, Math.max(180, e.clientX - rect.left)));
         setListWidth(nextW);
         try {
@@ -216,7 +226,7 @@ export default function MailPage() {
           // ignore
         }
       } else if (layout === 'horizontal') {
-        const pct = Math.round(Math.min(75, Math.max(18, ((e.clientY - rect.top) / rect.height) * 100)));
+        const pct = Math.round(Math.min(88, Math.max(12, ((e.clientY - rect.top) / rect.height) * 100)));
         setListHeightPct(pct);
         try {
           localStorage.setItem('superoffice.mail.listHeightPct', String(pct));
@@ -232,9 +242,11 @@ export default function MailPage() {
 
     window.addEventListener('pointermove', handleMove);
     window.addEventListener('pointerup', handleUp);
+    window.addEventListener('pointercancel', handleUp);
     return () => {
       window.removeEventListener('pointermove', handleMove);
       window.removeEventListener('pointerup', handleUp);
+      window.removeEventListener('pointercancel', handleUp);
     };
   }, [isDraggingSplit, layout]);
 
@@ -282,6 +294,214 @@ export default function MailPage() {
   const [inReplyTo, setInReplyTo] = useState<string | undefined>(undefined);
   const [references, setReferences] = useState<string[]>([]);
   const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
+  const nasAttachDialogRef = useRef<HTMLDialogElement>(null);
+  const [nasBrowseStack, setNasBrowseStack] = useState<Array<{ id: string; name: string }>>([]);
+  const [nasBrowseFolders, setNasBrowseFolders] = useState<FolderItem[]>([]);
+  const [nasBrowseFiles, setNasBrowseFiles] = useState<FileItem[]>([]);
+  const [nasBrowseQuery, setNasBrowseQuery] = useState('');
+  const [nasAttachBusyId, setNasAttachBusyId] = useState<string | null>(null);
+  const [nasBrowseLoading, setNasBrowseLoading] = useState(false);
+
+  // Auto-reply rules state
+  const autoReplyDialogRef = useRef<HTMLDialogElement>(null);
+  interface AutoReplyRuleItem {
+    id: string;
+    name: string;
+    enabled: boolean;
+    keywords: string;
+    matchField: 'any' | 'subject' | 'body' | 'from';
+    categories: string;
+    replySubject: string;
+    replyBody: string;
+  }
+  interface AutoReplyLogItem {
+    id: string;
+    senderEmail: string;
+    originalSubject: string | null;
+    sentAt: string;
+  }
+  const [autoRules, setAutoRules] = useState<AutoReplyRuleItem[]>([]);
+  const [autoLog, setAutoLog] = useState<AutoReplyLogItem[]>([]);
+  const [autoRuleBusy, setAutoRuleBusy] = useState(false);
+  const [autoRuleMsg, setAutoRuleMsg] = useState<string | null>(null);
+  const [ruleForm, setRuleForm] = useState({
+    name: '',
+    keywords: '',
+    matchField: 'any' as 'any' | 'subject' | 'body' | 'from',
+    categories: '',
+    replySubject: 'Potvrzení přijetí: {{subject}}',
+    replyBody: 'Dobrý den,\n\npotvrzujeme přijetí Vašeho e-mailu „{{subject}}“ ze dne {{date}}.\n\nS pozdravem',
+  });
+
+  async function loadAutoReplies(accountId: string) {
+    try {
+      const res = await apiFetch<{ rules: AutoReplyRuleItem[]; log: AutoReplyLogItem[] }>(
+        `/mail/accounts/${accountId}/auto-replies`
+      );
+      setAutoRules(res.rules);
+      setAutoLog(res.log);
+    } catch {
+      setAutoRules([]);
+      setAutoLog([]);
+    }
+  }
+
+  function openAutoRepliesDialog() {
+    if (!selectedAccountId) return;
+    setAutoRuleMsg(null);
+    autoReplyDialogRef.current?.showModal();
+    loadAutoReplies(selectedAccountId).catch(() => undefined);
+  }
+
+  function applyRulePreset(kind: 'invoice' | 'order' | 'business') {
+    if (kind === 'invoice') {
+      setRuleForm({
+        name: 'Faktura',
+        keywords: 'faktura, invoice, daňový doklad, danovy doklad, výzva k platbě',
+        matchField: 'any',
+        categories: 'faktura,invoice',
+        replySubject: 'Potvrzení přijetí faktury: {{subject}}',
+        replyBody: 'Dobrý den,\n\npotvrzujeme přijetí Vaší faktury „{{subject}}“ ze dne {{date}}. Zprávu jsme předali ke zpracování.\n\nS pozdravem',
+      });
+    } else if (kind === 'order') {
+      setRuleForm({
+        name: 'Objednávka',
+        keywords: 'objednávka, objednavka, order, poptávka, poptavka',
+        matchField: 'any',
+        categories: 'objednavka,order',
+        replySubject: 'Potvrzení přijetí objednávky: {{subject}}',
+        replyBody: 'Dobrý den,\n\nděkujeme, potvrzujeme přijetí Vaší objednávky „{{subject}}“ ze dne {{date}}. Brzy se Vám ozveme.\n\nS pozdravem',
+      });
+    } else {
+      setRuleForm({
+        name: 'Obchodní e-mail',
+        keywords: 'nabídka, nabidka, spolupráce, spoluprace, smlouva, obchodní, obchodni, quote',
+        matchField: 'any',
+        categories: 'obchod,business',
+        replySubject: 'Potvrzení přijetí zprávy: {{subject}}',
+        replyBody: 'Dobrý den,\n\npotvrzujeme přijetí Vašeho obchodního e-mailu „{{subject}}“ ze dne {{date}}. Odpovíme v nejbližším možném termínu.\n\nS pozdravem',
+      });
+    }
+  }
+
+  async function handleCreateAutoRule(e: FormEvent) {
+    e.preventDefault();
+    if (!selectedAccountId) return;
+    setAutoRuleBusy(true);
+    setAutoRuleMsg(null);
+    try {
+      const res = await apiFetch<{ rule: AutoReplyRuleItem }>(
+        `/mail/accounts/${selectedAccountId}/auto-replies`,
+        { method: 'POST', body: JSON.stringify(ruleForm) }
+      );
+      setAutoRules((prev) => [res.rule, ...prev]);
+      setRuleForm({
+        name: '',
+        keywords: '',
+        matchField: 'any',
+        categories: '',
+        replySubject: 'Potvrzení přijetí: {{subject}}',
+        replyBody: 'Dobrý den,\n\npotvrzujeme přijetí Vašeho e-mailu „{{subject}}“ ze dne {{date}}.\n\nS pozdravem',
+      });
+      setAutoRuleMsg('Pravidlo bylo přidáno.');
+    } catch (err) {
+      setAutoRuleMsg(err instanceof Error ? err.message : 'Uložení pravidla selhalo.');
+    } finally {
+      setAutoRuleBusy(false);
+    }
+  }
+
+  async function handleToggleAutoRule(rule: AutoReplyRuleItem) {
+    if (!selectedAccountId) return;
+    await apiFetch(`/mail/accounts/${selectedAccountId}/auto-replies/${rule.id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ enabled: !rule.enabled }),
+    }).catch(() => undefined);
+    setAutoRules((prev) => prev.map((r) => (r.id === rule.id ? { ...r, enabled: !r.enabled } : r)));
+  }
+
+  async function handleDeleteAutoRule(ruleId: string) {
+    if (!selectedAccountId) return;
+    await apiFetch(`/mail/accounts/${selectedAccountId}/auto-replies/${ruleId}`, {
+      method: 'DELETE',
+    }).catch(() => undefined);
+    setAutoRules((prev) => prev.filter((r) => r.id !== ruleId));
+  }
+
+  async function handleRunAutoRepliesNow() {
+    if (!selectedAccountId) return;
+    setAutoRuleBusy(true);
+    setAutoRuleMsg(null);
+    try {
+      const res = await apiFetch<{ checked: number; sent: number }>(
+        `/mail/accounts/${selectedAccountId}/auto-replies/run`,
+        { method: 'POST' }
+      );
+      setAutoRuleMsg(`Zkontrolováno: ${res.checked}, odesláno potvrzení: ${res.sent}`);
+      await loadAutoReplies(selectedAccountId);
+    } catch (err) {
+      setAutoRuleMsg(err instanceof Error ? err.message : 'Kontrola pošty selhala.');
+    } finally {
+      setAutoRuleBusy(false);
+    }
+  }
+
+  async function loadNasBrowser(parentId: string | null, query: string) {
+    setNasBrowseLoading(true);
+    try {
+      const trimmed = query.trim();
+      if (trimmed) {
+        const res = await apiFetch<{ files: FileItem[] }>(`/files?q=${encodeURIComponent(trimmed)}`);
+        setNasBrowseFolders([]);
+        setNasBrowseFiles(res.files);
+      } else {
+        const [fRes, fileRes] = await Promise.all([
+          apiFetch<{ folders: FolderItem[] }>(parentId ? `/folders?parentId=${encodeURIComponent(parentId)}` : '/folders'),
+          apiFetch<{ files: FileItem[] }>(parentId ? `/files?folderId=${encodeURIComponent(parentId)}` : '/files'),
+        ]);
+        setNasBrowseFolders(fRes.folders);
+        setNasBrowseFiles(fileRes.files);
+      }
+    } catch {
+      setNasBrowseFolders([]);
+      setNasBrowseFiles([]);
+    } finally {
+      setNasBrowseLoading(false);
+    }
+  }
+
+  function openNasAttachmentPicker() {
+    setNasBrowseStack([]);
+    setNasBrowseQuery('');
+    nasAttachDialogRef.current?.showModal();
+    loadNasBrowser(null, '').catch(() => undefined);
+  }
+
+  async function handleAttachFromNas(file: FileItem) {
+    setNasAttachBusyId(file.id);
+    try {
+      const res = await fetch(`${API_URL}/files/${file.id}/download`, { credentials: 'include' });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const buf = await res.arrayBuffer();
+      const bytes = new Uint8Array(buf);
+      let binary = '';
+      for (let i = 0; i < bytes.byteLength; i++) binary += String.fromCharCode(bytes[i]);
+      setAttachments((prev) => [
+        ...prev,
+        {
+          filename: file.name,
+          contentType: file.mimeType || 'application/octet-stream',
+          size: file.sizeBytes || bytes.byteLength,
+          contentBase64: btoa(binary),
+        },
+      ]);
+      nasAttachDialogRef.current?.close();
+    } catch (err) {
+      setStatus({ kind: 'err', text: err instanceof Error ? err.message : 'Soubor z NAS se nepodařilo přiložit.' });
+    } finally {
+      setNasAttachBusyId(null);
+    }
+  }
 
   // New account form
   const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
@@ -471,6 +691,7 @@ export default function MailPage() {
     )
       .then((res) => {
         setActiveMessage(res.message);
+        setMobileView('message');
         setViewMode(res.message.html ? 'html' : 'text');
         setMessages((prev) => prev.map((m) => (m.uid === pending.uid ? { ...m, seen: true } : m)));
       })
@@ -490,6 +711,7 @@ export default function MailPage() {
         `/mail/accounts/${selectedAccountId}/messages/${msg.uid}?folder=${encodeURIComponent(activeFolder)}`
       );
       setActiveMessage(res.message);
+      setMobileView('message');
       setViewMode(res.message.html ? 'html' : 'text');
       setMessages((prev) => prev.map((m) => (m.uid === msg.uid ? { ...m, seen: true } : m)));
       return res.message;
@@ -829,8 +1051,8 @@ export default function MailPage() {
 
   return (
     <AppShell fullWidth>
-      {/* Top toolbar */}
-      <header className="flex flex-wrap items-center justify-between gap-3 mb-3">
+      {/* Top toolbar (desktop only; mobile uses iOS Mail bars inside panes) */}
+      <header className="hidden lg:flex flex-wrap items-center justify-between gap-3 mb-3">
         <div>
           <h1 className="text-xl font-semibold tracking-tight">E-mailový klient</h1>
           <p className="text-xs text-slate-500 dark:text-slate-400">
@@ -902,6 +1124,17 @@ export default function MailPage() {
             >
               <Sparkles className={`h-3.5 w-3.5 ${aiBusy ? 'animate-pulse' : ''}`} aria-hidden="true" />
               {aiBusy ? 'Třídím…' : 'Roztřídit AI'}
+            </button>
+          )}
+
+          {selectedAccount && (
+            <button
+              type="button"
+              onClick={openAutoRepliesDialog}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 px-3 py-1.5 text-xs font-medium hover:bg-emerald-100 dark:hover:bg-emerald-950 cursor-pointer"
+            >
+              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+              Automatické odpovědi
             </button>
           )}
 
@@ -992,10 +1225,21 @@ export default function MailPage() {
           </button>
         </div>
       ) : (
-        /* Modern 3-pane Pro Mail Client */
-        <div className="flex flex-col lg:flex-row rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm overflow-hidden h-[calc(100vh-118px)] min-h-[580px]">
+        /* Modern 3-pane Pro Mail Client (desktop) / iOS Mail Stack (mobile) */
+        <div className="relative flex flex-col lg:flex-row rounded-xl lg:rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm overflow-hidden h-[calc(100dvh-136px-env(safe-area-inset-bottom))] lg:h-[calc(100vh-118px)] min-h-[420px] lg:min-h-[580px]">
           {/* Pane 1: Compose, Account & Folders */}
-          <aside className="lg:w-60 shrink-0 border-b lg:border-b-0 lg:border-r border-slate-200/80 dark:border-slate-800 p-3.5 bg-slate-50/90 dark:bg-slate-950/60 flex flex-col gap-4 overflow-y-auto">
+          <aside className={`${mobileView === 'folders' ? 'flex flex-1 w-full' : 'hidden'} lg:flex lg:flex-none lg:w-60 shrink-0 lg:border-r border-slate-200/80 dark:border-slate-800 p-3.5 bg-slate-50/90 dark:bg-slate-950/60 flex-col gap-4 overflow-y-auto`}>
+            {/* iOS Mail Folders Header */}
+            <div className="lg:hidden flex items-center justify-between pb-1 border-b border-slate-200 dark:border-slate-800">
+              <h1 className="text-xl font-bold tracking-tight">Schránky</h1>
+              <button
+                type="button"
+                onClick={() => setMobileView('list')}
+                className="text-sm font-semibold text-blue-600 dark:text-blue-400 cursor-pointer"
+              >
+                Hotovo
+              </button>
+            </div>
             {selectedAccount && (
               <button
                 type="button"
@@ -1043,8 +1287,11 @@ export default function MailPage() {
                     <li key={f.path}>
                       <button
                         type="button"
-                        onClick={() => setActiveFolder(f.path)}
-                        className={`w-full flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs font-medium transition-all cursor-pointer ${
+                        onClick={() => {
+                          setActiveFolder(f.path);
+                          setMobileView('list');
+                        }}
+                        className={`w-full flex items-center justify-between gap-2 rounded-xl px-3 py-2.5 lg:py-2 text-sm lg:text-xs font-medium transition-all cursor-pointer ${
                           active
                             ? 'bg-blue-600 text-white shadow-xs'
                             : 'text-slate-700 hover:bg-white dark:text-slate-300 dark:hover:bg-slate-800/80'
@@ -1090,19 +1337,56 @@ export default function MailPage() {
             } ${isDraggingSplit ? 'select-none' : ''}`}
           >
             {/* Pane 2: Message List */}
-            {!(layout === 'list' && activeMessage) && (
+            {!(isDesktop && layout === 'list' && activeMessage) && (
               <section
                 style={
-                  layout === 'vertical'
-                    ? { width: `${listWidth}px`, maxWidth: 'calc(100% - 120px)' }
-                    : layout === 'horizontal'
+                  isDesktop && layout === 'vertical'
+                    ? { width: `${listWidth}px`, maxWidth: 'calc(100% - 60px)' }
+                    : isDesktop && layout === 'horizontal'
                     ? { height: `${listHeightPct}%` }
                     : undefined
                 }
-                className={`flex flex-col min-h-0 min-w-0 shrink-0 ${
-                  layout === 'list' ? 'flex-1' : ''
+                className={`${mobileView === 'list' ? 'flex flex-1 w-full' : 'hidden'} lg:flex flex-col min-h-0 min-w-0 ${
+                  layout === 'list' ? 'lg:flex-1' : 'lg:flex-none lg:shrink-0 lg:w-auto'
                 }`}
               >
+                {/* iOS Mail Navigation Bar (mobile only) */}
+                <div className="lg:hidden flex items-center justify-between gap-2 px-3 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-950/70 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setMobileView('folders')}
+                    className="inline-flex items-center gap-1 text-sm font-medium text-blue-600 dark:text-blue-400 cursor-pointer shrink-0"
+                  >
+                    <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+                    Schránky
+                  </button>
+                  <span className="font-semibold text-sm truncate">
+                    {folders.find((f) => f.path === activeFolder)?.name ??
+                      (activeFolder === 'INBOX' ? 'Doručená pošta' : activeFolder)}
+                  </span>
+                  <div className="flex items-center gap-1 shrink-0">
+                    {selectedAccount && (
+                      <button
+                        type="button"
+                        disabled={aiBusy || busy}
+                        onClick={runAiTriage}
+                        title="Roztřídit AI"
+                        className="p-1.5 rounded-lg text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/60 cursor-pointer"
+                      >
+                        <Sparkles className={`h-4 w-4 ${aiBusy ? 'animate-pulse' : ''}`} aria-hidden="true" />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => accountsDialogRef.current?.showModal()}
+                      title="Účty"
+                      className="p-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800 cursor-pointer"
+                    >
+                      <Settings2 className="h-4 w-4" aria-hidden="true" />
+                    </button>
+                  </div>
+                </div>
+
                 <div className="p-2.5 border-b border-slate-200 dark:border-slate-800 space-y-2 shrink-0">
                   <div className="flex items-center gap-1.5">
                     <div className="relative flex-1">
@@ -1112,22 +1396,22 @@ export default function MailPage() {
                         placeholder="Hledat v seznamu…"
                         value={search}
                         onChange={(e) => setSearch(e.target.value)}
-                        className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 pl-8 pr-2.5 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-blue-500"
+                        className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 pl-8 pr-2.5 py-2 lg:py-1.5 text-sm lg:text-xs focus:outline-none focus:ring-2 focus:ring-blue-500"
                       />
                     </div>
                     <button
                       type="button"
                       disabled={busy}
                       onClick={() => selectedAccountId && loadMessages(selectedAccountId, activeFolder, filter)}
-                      className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                      className="p-2 lg:p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                       title="Obnovit"
                     >
-                      <RefreshCw className={`h-3.5 w-3.5 ${busy ? 'animate-spin' : ''}`} aria-hidden="true" />
+                      <RefreshCw className={`h-4 w-4 lg:h-3.5 lg:w-3.5 ${busy ? 'animate-spin' : ''}`} aria-hidden="true" />
                     </button>
                   </div>
 
-                  <div className="flex flex-wrap items-center justify-between gap-1.5">
-                    <div className="flex flex-wrap items-center gap-1">
+                  <div className="flex items-center justify-between gap-1.5 overflow-x-auto pb-0.5">
+                    <div className="flex items-center gap-1 shrink-0">
                       {(
                         [
                           ['all', 'Vše'],
@@ -1167,8 +1451,8 @@ export default function MailPage() {
                   </div>
                 </div>
 
-                {/* Column header row */}
-                <div className="grid grid-cols-[minmax(110px,30%)_1fr_auto] items-center gap-2 px-3.5 py-1.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/50 text-[10px] font-semibold uppercase tracking-wider text-slate-400 shrink-0">
+                {/* Column header row (desktop only) */}
+                <div className="hidden lg:grid grid-cols-[minmax(110px,30%)_1fr_auto] items-center gap-2 px-3.5 py-1.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/50 text-[10px] font-semibold uppercase tracking-wider text-slate-400 shrink-0">
                   <span className="pl-5">Odesílatel</span>
                   <span>Předmět</span>
                   <span>Datum</span>
@@ -1196,8 +1480,8 @@ export default function MailPage() {
                             onClick={() => openMessage(msg)}
                             onDoubleClick={() => openReplyForMessage(msg)}
                             title="Dvojklikem otevřeš okno pro odpověď"
-                            className={`group grid grid-cols-[minmax(110px,30%)_1fr_auto] items-center gap-2 px-3.5 cursor-pointer transition-colors border-l-[3px] ${
-                              density === 'compact' ? 'py-2' : 'py-2.5'
+                            className={`group flex flex-col gap-1 px-3.5 py-3 lg:py-0 lg:grid lg:grid-cols-[minmax(110px,30%)_1fr_auto] lg:items-center lg:gap-2 cursor-pointer transition-colors border-l-[3px] ${
+                              density === 'compact' ? 'lg:py-2' : 'lg:py-2.5'
                             } ${
                               selected
                                 ? 'bg-blue-50/90 dark:bg-blue-950/50 border-l-blue-600'
@@ -1206,8 +1490,73 @@ export default function MailPage() {
                                 : 'bg-white dark:bg-slate-900 border-l-transparent hover:bg-blue-50/40 dark:hover:bg-slate-800/60'
                             }`}
                           >
-                            {/* Column 1: Star + unread dot + Sender */}
-                            <div className="flex items-center gap-1.5 min-w-0">
+                            {/* Mobile iOS Mail 2-line row */}
+                            <div className="flex lg:hidden items-start gap-2.5 min-w-0">
+                              <div className="pt-1.5 shrink-0 w-2.5 flex justify-center">
+                                {hasUnread && (
+                                  <span className="h-2.5 w-2.5 rounded-full bg-blue-600" aria-label="Nepřečteno" />
+                                )}
+                              </div>
+                              <div className="flex-1 min-w-0">
+                                <div className="flex items-baseline justify-between gap-2">
+                                  <span
+                                    className={`text-[15px] leading-snug truncate ${
+                                      hasUnread
+                                        ? 'font-bold text-slate-950 dark:text-white'
+                                        : 'font-semibold text-slate-800 dark:text-slate-200'
+                                    }`}
+                                  >
+                                    {msg.from}
+                                  </span>
+                                  <span
+                                    className={`text-xs whitespace-nowrap tabular-nums shrink-0 ${
+                                      hasUnread
+                                        ? 'font-semibold text-blue-600 dark:text-blue-400'
+                                        : 'text-slate-400'
+                                    }`}
+                                  >
+                                    {formatSmartDate(msg.date)}
+                                  </span>
+                                </div>
+                                <div className="flex items-center gap-1.5 mt-0.5 min-w-0">
+                                  <span
+                                    className={`text-sm truncate flex-1 ${
+                                      hasUnread
+                                        ? 'font-medium text-slate-800 dark:text-slate-100'
+                                        : 'text-slate-500 dark:text-slate-400'
+                                    }`}
+                                  >
+                                    {msg.subject}
+                                  </span>
+                                  {hasMultiple && (
+                                    <span className="shrink-0 rounded-full bg-slate-200/90 dark:bg-slate-700 text-slate-700 dark:text-slate-200 px-1.5 py-0.5 text-[10px] font-bold leading-none">
+                                      {thread.items.length}
+                                    </span>
+                                  )}
+                                  {msg.triage?.priority === 'high' && (
+                                    <span className="shrink-0 rounded-full bg-red-100 text-red-700 dark:bg-red-950 dark:text-red-300 px-1.5 py-0.5 text-[9px] font-bold uppercase leading-none">
+                                      !
+                                    </span>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={(e) => toggleFlag(msg, e)}
+                                    className={`shrink-0 p-0.5 rounded cursor-pointer ${
+                                      msg.flagged ? 'text-amber-500' : 'text-slate-300 dark:text-slate-600'
+                                    }`}
+                                    aria-label={msg.flagged ? 'Odebrat hvězdičku' : 'Označit hvězdičkou'}
+                                  >
+                                    <Star
+                                      className={`h-4 w-4 ${msg.flagged ? 'fill-amber-400 text-amber-500' : ''}`}
+                                      aria-hidden="true"
+                                    />
+                                  </button>
+                                </div>
+                              </div>
+                            </div>
+
+                            {/* Desktop Column 1: Star + unread dot + Sender */}
+                            <div className="hidden lg:flex items-center gap-1.5 min-w-0">
                               <button
                                 type="button"
                                 onClick={(e) => toggleFlag(msg, e)}
@@ -1237,8 +1586,8 @@ export default function MailPage() {
                               </span>
                             </div>
 
-                            {/* Column 2: Subject + conversation count + AI badge */}
-                            <div className="flex items-center gap-1.5 min-w-0">
+                            {/* Desktop Column 2: Subject + conversation count + AI badge */}
+                            <div className="hidden lg:flex items-center gap-1.5 min-w-0">
                               <span
                                 className={`text-xs truncate ${
                                   hasUnread
@@ -1271,9 +1620,9 @@ export default function MailPage() {
                               )}
                             </div>
 
-                            {/* Column 3: Date */}
+                            {/* Desktop Column 3: Date */}
                             <span
-                              className={`text-[11px] whitespace-nowrap tabular-nums ${
+                              className={`hidden lg:inline text-[11px] whitespace-nowrap tabular-nums ${
                                 hasUnread
                                   ? 'font-semibold text-blue-600 dark:text-blue-400'
                                   : 'text-slate-400'
@@ -1316,7 +1665,7 @@ export default function MailPage() {
               </section>
             )}
 
-            {/* Draggable Splitter Handle */}
+            {/* Draggable Splitter Handle (desktop only) */}
             {layout !== 'list' && (
               <div
                 role="separator"
@@ -1326,18 +1675,28 @@ export default function MailPage() {
                   e.preventDefault();
                   setIsDraggingSplit(true);
                 }}
-                className={`shrink-0 flex items-center justify-center transition-colors ${
+                className={`hidden lg:flex shrink-0 items-center justify-center transition-colors select-none touch-none ${
                   layout === 'vertical'
-                    ? 'w-1.5 cursor-col-resize bg-slate-200/80 dark:bg-slate-800 hover:bg-blue-500/70'
-                    : 'h-1.5 cursor-row-resize bg-slate-200/80 dark:bg-slate-800 hover:bg-blue-500/70'
+                    ? 'w-2 cursor-col-resize bg-slate-200/80 dark:bg-slate-800 hover:bg-blue-500/70'
+                    : 'h-2 cursor-row-resize bg-slate-200/80 dark:bg-slate-800 hover:bg-blue-500/70'
                 } ${isDraggingSplit ? 'bg-blue-600' : ''}`}
                 title="Tažením změň šířku / výšku panelu"
               />
             )}
 
+            {/* Full-screen drag shield so iframes never swallow pointermove/pointerup */}
+            {isDraggingSplit && (
+              <div
+                className={`fixed inset-0 z-50 ${
+                  layout === 'vertical' ? 'cursor-col-resize' : 'cursor-row-resize'
+                }`}
+                aria-hidden="true"
+              />
+            )}
+
             {/* Pane 3: Reading Pane */}
-            {!(layout === 'list' && !activeMessage) && (
-              <section className="flex-1 min-w-0 min-h-0 flex flex-col bg-white dark:bg-slate-900">
+            {!(isDesktop && layout === 'list' && !activeMessage) && (
+              <section className={`${mobileView === 'message' ? 'flex flex-1 w-full' : 'hidden'} lg:flex flex-1 min-w-0 min-h-0 flex-col bg-white dark:bg-slate-900`}>
                 {!activeMessage ? (
                   <div className="flex-1 flex flex-col items-center justify-center p-10 text-center">
                     <span className="inline-flex h-16 w-16 items-center justify-center rounded-2xl bg-slate-100 dark:bg-slate-800 text-slate-400 mb-3">
@@ -1351,17 +1710,18 @@ export default function MailPage() {
                 ) : (
                   <>
                     {/* Action toolbar */}
-                    <div className="px-5 py-2.5 border-b border-slate-200/80 dark:border-slate-800 flex flex-wrap items-center gap-1.5 bg-slate-50/70 dark:bg-slate-950/40 shrink-0">
-                      {layout === 'list' && (
-                        <button
-                          type="button"
-                          onClick={() => setActiveMessage(null)}
-                          className="inline-flex items-center gap-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs font-medium mr-1 cursor-pointer"
-                        >
-                          <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
-                          Zpět
-                        </button>
-                      )}
+                    <div className="px-3 lg:px-5 py-2.5 border-b border-slate-200/80 dark:border-slate-800 flex flex-wrap items-center gap-1.5 bg-slate-50/70 dark:bg-slate-950/40 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMobileView('list');
+                          if (isDesktop && layout === 'list') setActiveMessage(null);
+                        }}
+                        className={`${layout === 'list' ? 'inline-flex' : 'inline-flex lg:hidden'} items-center gap-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs font-medium mr-1 cursor-pointer`}
+                      >
+                        <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                        Zpět
+                      </button>
                       <button
                         type="button"
                         onClick={() => openComposer('reply', activeMessage)}
@@ -1551,15 +1911,27 @@ export default function MailPage() {
               </section>
             )}
           </div>
+
+          {/* Mobile Floating Compose Button (iOS Mail style) */}
+          {selectedAccount && mobileView !== 'message' && (
+            <button
+              type="button"
+              onClick={() => openComposer('new')}
+              aria-label="Nový e-mail"
+              className="lg:hidden absolute bottom-4 right-4 z-20 h-14 w-14 rounded-full bg-blue-600 hover:bg-blue-700 text-white shadow-lg shadow-blue-900/30 flex items-center justify-center active:scale-95 transition-transform cursor-pointer"
+            >
+              <Plus className="h-6 w-6" aria-hidden="true" />
+            </button>
+          )}
         </div>
       )}
 
       {/* Rich Text Composer Dialog */}
       <dialog
         ref={composerDialogRef}
-        className="m-auto w-full max-w-3xl rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-0 text-slate-900 dark:text-slate-100 shadow-2xl overflow-hidden"
+        className="m-auto w-full h-[100dvh] max-h-[100dvh] lg:h-auto lg:max-h-[90vh] lg:max-w-3xl lg:rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-0 text-slate-900 dark:text-slate-100 shadow-2xl overflow-hidden"
       >
-        <form onSubmit={handleSendMail} className="flex flex-col max-h-[90vh]">
+        <form onSubmit={handleSendMail} className="flex flex-col h-full lg:h-auto lg:max-h-[90vh]">
           <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between bg-slate-50 dark:bg-slate-950/60">
             <h2 className="font-semibold text-sm">
               {composerMode === 'new' && 'Nová zpráva'}
@@ -1667,7 +2039,15 @@ export default function MailPage() {
               className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-medium hover:bg-slate-200 dark:hover:bg-slate-800 cursor-pointer"
             >
               <Paperclip className="h-3.5 w-3.5" />
-              Přiložit soubor
+              Přiložit z počítače
+            </button>
+            <button
+              type="button"
+              onClick={openNasAttachmentPicker}
+              className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-medium text-blue-700 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/50 cursor-pointer"
+            >
+              <HardDrive className="h-3.5 w-3.5" />
+              Přiložit z NAS
             </button>
             <input
               ref={attachInputRef}
@@ -1726,6 +2106,280 @@ export default function MailPage() {
             </button>
           </div>
         </form>
+      </dialog>
+
+      {/* Auto-Reply & Auto-Fetch Rules Dialog */}
+      <dialog
+        ref={autoReplyDialogRef}
+        className="m-auto w-full max-w-2xl rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-0 text-slate-900 dark:text-slate-100 shadow-2xl overflow-hidden"
+      >
+        <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 bg-slate-50 dark:bg-slate-950/60">
+          <div>
+            <h2 className="text-base font-semibold">Automatické stahování a pravidla</h2>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              Pošta se na pozadí kontroluje každé 2 minuty a při shodě pravidla odešle potvrzení o přijetí.
+            </p>
+          </div>
+          <button type="button" onClick={() => autoReplyDialogRef.current?.close()} className="cursor-pointer p-1">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="p-5 space-y-5 max-h-[75vh] overflow-y-auto text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-slate-500 font-medium">Šablona pravidla:</span>
+              <button
+                type="button"
+                onClick={() => applyRulePreset('invoice')}
+                className="rounded-full border border-slate-300 dark:border-slate-700 px-2.5 py-1 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                Faktura
+              </button>
+              <button
+                type="button"
+                onClick={() => applyRulePreset('order')}
+                className="rounded-full border border-slate-300 dark:border-slate-700 px-2.5 py-1 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                Objednávka
+              </button>
+              <button
+                type="button"
+                onClick={() => applyRulePreset('business')}
+                className="rounded-full border border-slate-300 dark:border-slate-700 px-2.5 py-1 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                Obchodní e-mail
+              </button>
+            </div>
+            <button
+              type="button"
+              disabled={autoRuleBusy}
+              onClick={handleRunAutoRepliesNow}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-1.5 font-medium cursor-pointer disabled:opacity-60"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${autoRuleBusy ? 'animate-spin' : ''}`} aria-hidden="true" />
+              Zkontrolovat poštu nyní
+            </button>
+          </div>
+
+          {autoRuleMsg && (
+            <p className="rounded-lg border border-blue-200 dark:border-blue-900 bg-blue-50 dark:bg-blue-950/40 text-blue-800 dark:text-blue-200 px-3 py-2">
+              {autoRuleMsg}
+            </p>
+          )}
+
+          <form onSubmit={handleCreateAutoRule} className="space-y-2.5 rounded-xl border border-slate-200 dark:border-slate-800 p-3.5">
+            <h3 className="font-semibold text-sm">Přidat nové pravidlo</h3>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <input
+                required
+                placeholder="Název pravidla (např. Faktura)"
+                value={ruleForm.name}
+                onChange={(e) => setRuleForm({ ...ruleForm, name: e.target.value })}
+                className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-1.5"
+              />
+              <select
+                value={ruleForm.matchField}
+                onChange={(e) =>
+                  setRuleForm({ ...ruleForm, matchField: e.target.value as 'any' | 'subject' | 'body' | 'from' })
+                }
+                className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-1.5"
+              >
+                <option value="any">Hledat všude</option>
+                <option value="subject">Hledat v předmětu</option>
+                <option value="body">Hledat v textu</option>
+                <option value="from">Hledat v odesílateli</option>
+              </select>
+            </div>
+            <input
+              placeholder="Klíčová slova (oddělená čárkou, např. faktura, objednávka)"
+              value={ruleForm.keywords}
+              onChange={(e) => setRuleForm({ ...ruleForm, keywords: e.target.value })}
+              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-1.5"
+            />
+            <input
+              required
+              placeholder="Předmět potvrzení (proměnné: {{subject}}, {{from}}, {{date}})"
+              value={ruleForm.replySubject}
+              onChange={(e) => setRuleForm({ ...ruleForm, replySubject: e.target.value })}
+              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-1.5"
+            />
+            <textarea
+              required
+              rows={3}
+              placeholder="Text potvrzení o přijetí…"
+              value={ruleForm.replyBody}
+              onChange={(e) => setRuleForm({ ...ruleForm, replyBody: e.target.value })}
+              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-1.5"
+            />
+            <div className="flex justify-end">
+              <button
+                type="submit"
+                disabled={autoRuleBusy}
+                className="rounded-lg bg-blue-600 hover:bg-blue-700 text-white px-4 py-1.5 font-medium cursor-pointer"
+              >
+                Uložit pravidlo
+              </button>
+            </div>
+          </form>
+
+          <div className="space-y-2">
+            <h3 className="font-semibold text-sm">Aktivní pravidla ({autoRules.length})</h3>
+            {autoRules.length === 0 ? (
+              <p className="text-slate-400">Zatím nejsou nastavena žádná pravidla.</p>
+            ) : (
+              <div className="space-y-2">
+                {autoRules.map((rule) => (
+                  <div
+                    key={rule.id}
+                    className="rounded-xl border border-slate-200 dark:border-slate-800 p-3 flex items-start justify-between gap-3"
+                  >
+                    <div className="min-w-0 space-y-0.5">
+                      <p className="font-semibold text-sm">{rule.name}</p>
+                      <p className="text-slate-500 truncate">{rule.keywords || '—'}</p>
+                      <p className="text-slate-400 truncate">{rule.replySubject}</p>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => handleToggleAutoRule(rule)}
+                        className={`rounded-full px-2.5 py-1 text-[11px] font-medium cursor-pointer ${
+                          rule.enabled
+                            ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300'
+                            : 'bg-slate-200 text-slate-600 dark:bg-slate-800 dark:text-slate-400'
+                        }`}
+                      >
+                        {rule.enabled ? 'Aktivní' : 'Vypnuto'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteAutoRule(rule.id)}
+                        className="p-1 text-red-500 hover:bg-red-50 dark:hover:bg-red-950/40 rounded cursor-pointer"
+                        title="Smazat"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {autoLog.length > 0 && (
+            <div className="space-y-2">
+              <h3 className="font-semibold text-sm">Poslední odeslaná potvrzení</h3>
+              <ul className="divide-y divide-slate-100 dark:divide-slate-800 rounded-xl border border-slate-200 dark:border-slate-800">
+                {autoLog.slice(0, 10).map((entry) => (
+                  <li key={entry.id} className="px-3 py-2 flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="font-medium truncate">{entry.senderEmail}</p>
+                      <p className="text-slate-400 truncate">{entry.originalSubject || '—'}</p>
+                    </div>
+                    <span className="text-[10px] text-slate-400 whitespace-nowrap">
+                      {new Date(entry.sentAt).toLocaleString('cs-CZ')}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </div>
+      </dialog>
+
+      {/* Attach File from NAS Dialog */}
+      <dialog
+        ref={nasAttachDialogRef}
+        className="m-auto w-full max-w-lg rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-0 text-slate-900 dark:text-slate-100 shadow-2xl overflow-hidden"
+      >
+        <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+          <h2 className="text-base font-semibold flex items-center gap-2">
+            <HardDrive className="h-4 w-4 text-blue-600" aria-hidden="true" />
+            Přiložit soubor z NAS
+          </h2>
+          <button type="button" onClick={() => nasAttachDialogRef.current?.close()} className="cursor-pointer p-1">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+        <div className="p-4 space-y-3">
+          <div className="flex items-center gap-2">
+            <input
+              type="search"
+              value={nasBrowseQuery}
+              onChange={(e) => {
+                const q = e.target.value;
+                setNasBrowseQuery(q);
+                const parentId = nasBrowseStack.length > 0 ? nasBrowseStack[nasBrowseStack.length - 1].id : null;
+                loadNasBrowser(parentId, q).catch(() => undefined);
+              }}
+              placeholder="Hledat soubor na NAS…"
+              className="flex-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+            />
+            {nasBrowseStack.length > 0 && !nasBrowseQuery.trim() && (
+              <button
+                type="button"
+                onClick={() => {
+                  const next = nasBrowseStack.slice(0, -1);
+                  setNasBrowseStack(next);
+                  const parentId = next.length > 0 ? next[next.length - 1].id : null;
+                  loadNasBrowser(parentId, '').catch(() => undefined);
+                }}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-300 dark:border-slate-700 px-2.5 py-1.5 text-xs font-medium cursor-pointer"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                Zpět
+              </button>
+            )}
+          </div>
+
+          {nasBrowseStack.length > 0 && !nasBrowseQuery.trim() && (
+            <p className="text-[11px] text-slate-500 truncate">
+              Složka: {nasBrowseStack.map((s) => s.name).join(' / ')}
+            </p>
+          )}
+
+          <div className="max-h-[50vh] overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800 rounded-xl border border-slate-200 dark:border-slate-800">
+            {nasBrowseLoading ? (
+              <p className="p-6 text-center text-xs text-slate-400">Načítám soubory z NAS…</p>
+            ) : nasBrowseFolders.length === 0 && nasBrowseFiles.length === 0 ? (
+              <p className="p-6 text-center text-xs text-slate-400">Žádné složky ani soubory nenalezeny.</p>
+            ) : (
+              <>
+                {nasBrowseFolders.map((folder) => (
+                  <button
+                    key={folder.id}
+                    type="button"
+                    onClick={() => {
+                      setNasBrowseStack((prev) => [...prev, { id: folder.id, name: folder.name }]);
+                      loadNasBrowser(folder.id, '').catch(() => undefined);
+                    }}
+                    className="w-full flex items-center gap-2.5 px-3.5 py-2.5 text-left text-sm hover:bg-slate-50 dark:hover:bg-slate-800/60 cursor-pointer"
+                  >
+                    <Folder className="h-4 w-4 text-amber-500 shrink-0" aria-hidden="true" />
+                    <span className="font-medium truncate">{folder.name}</span>
+                  </button>
+                ))}
+                {nasBrowseFiles.map((file) => (
+                  <button
+                    key={file.id}
+                    type="button"
+                    disabled={nasAttachBusyId === file.id}
+                    onClick={() => handleAttachFromNas(file)}
+                    className="w-full flex items-center justify-between gap-2.5 px-3.5 py-2.5 text-left text-sm hover:bg-blue-50/60 dark:hover:bg-blue-950/40 cursor-pointer disabled:opacity-60"
+                  >
+                    <span className="flex items-center gap-2.5 min-w-0">
+                      <Paperclip className="h-4 w-4 text-blue-600 shrink-0" aria-hidden="true" />
+                      <span className="truncate">{file.name}</span>
+                    </span>
+                    <span className="text-[11px] text-slate-400 shrink-0">
+                      {nasAttachBusyId === file.id ? 'Přikládám…' : formatBytes(file.sizeBytes)}
+                    </span>
+                  </button>
+                ))}
+              </>
+            )}
+          </div>
+        </div>
       </dialog>
 
       {/* Save Attachment to NAS Dialog */}

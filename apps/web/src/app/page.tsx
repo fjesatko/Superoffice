@@ -35,10 +35,29 @@ import {
   Clock,
   Settings,
   ServerCog,
+  SlidersHorizontal,
 } from 'lucide-react';
 
 type HomeMode = 'dashboard' | 'launcher';
 const HOME_MODE_STORAGE_KEY = 'superoffice_home_mode';
+const DASHBOARD_CFG_KEY = 'superoffice_dashboard_config';
+const LAUNCHER_CFG_KEY = 'superoffice_launcher_hidden';
+
+interface DashboardConfig {
+  stats: boolean;
+  announcements: boolean;
+  mailTriage: boolean;
+  kanban: boolean;
+  quickLinks: boolean;
+}
+
+const DEFAULT_DASHBOARD_CONFIG: DashboardConfig = {
+  stats: true,
+  announcements: true,
+  mailTriage: true,
+  kanban: true,
+  quickLinks: true,
+};
 
 const LAUNCHER_APPS: Array<{
   href: string;
@@ -67,6 +86,7 @@ interface Overview {
   filesCount: number;
   activeSharesCount: number;
   totalBytes: number;
+  assignedFolder?: string | null;
 }
 
 interface TriageSummary {
@@ -123,11 +143,27 @@ export default function DashboardPage() {
   });
   const [annBusy, setAnnBusy] = useState(false);
   const annDialogRef = useRef<HTMLDialogElement>(null);
+  const dashCfgDialogRef = useRef<HTMLDialogElement>(null);
+  const launcherCfgDialogRef = useRef<HTMLDialogElement>(null);
+  const [dashConfig, setDashConfig] = useState<DashboardConfig>(DEFAULT_DASHBOARD_CONFIG);
+  const [hiddenLauncherHrefs, setHiddenLauncherHrefs] = useState<string[]>([]);
 
   useEffect(() => {
     try {
       const saved = window.localStorage.getItem(HOME_MODE_STORAGE_KEY);
       if (saved === 'launcher' || saved === 'dashboard') setHomeMode(saved);
+      const savedCfg = window.localStorage.getItem(DASHBOARD_CFG_KEY);
+      if (savedCfg) {
+        const parsed = JSON.parse(savedCfg) as Partial<DashboardConfig>;
+        setDashConfig({ ...DEFAULT_DASHBOARD_CONFIG, ...parsed });
+      }
+      const savedHidden = window.localStorage.getItem(LAUNCHER_CFG_KEY);
+      if (savedHidden) {
+        const parsedHidden = JSON.parse(savedHidden);
+        if (Array.isArray(parsedHidden)) {
+          setHiddenLauncherHrefs(parsedHidden.filter((h): h is string => typeof h === 'string'));
+        }
+      }
     } catch {
       // ignore storage errors
     }
@@ -175,12 +211,38 @@ export default function DashboardPage() {
     }
   }
 
-  const visibleLauncherApps = LAUNCHER_APPS.filter((app) => {
+  function toggleDashSection(key: keyof DashboardConfig) {
+    setDashConfig((prev) => {
+      const next = { ...prev, [key]: !prev[key] };
+      try {
+        window.localStorage.setItem(DASHBOARD_CFG_KEY, JSON.stringify(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }
+
+  function toggleLauncherApp(href: string) {
+    setHiddenLauncherHrefs((prev) => {
+      const next = prev.includes(href) ? prev.filter((h) => h !== href) : [...prev, href];
+      try {
+        window.localStorage.setItem(LAUNCHER_CFG_KEY, JSON.stringify(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }
+
+  const permittedLauncherApps = LAUNCHER_APPS.filter((app) => {
     if (!currentUser) return true;
     if (currentUser.role === 'admin') return true;
     if (!currentUser.permissions) return true;
     return currentUser.permissions.includes(app.permission);
   });
+
+  const visibleLauncherApps = permittedLauncherApps.filter((app) => !hiddenLauncherHrefs.includes(app.href));
 
   async function handleCreateAnnouncement(e: FormEvent) {
     e.preventDefault();
@@ -251,35 +313,50 @@ export default function DashboardPage() {
           </p>
         </div>
 
-        <div
-          className="inline-flex rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-1 shadow-xs"
-          role="group"
-          aria-label="Přepínač úvodní obrazovky"
-        >
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={() => switchHomeMode('dashboard')}
-            className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-medium transition-colors cursor-pointer ${
+            onClick={() =>
               homeMode === 'dashboard'
-                ? 'bg-blue-600 text-white shadow-xs'
-                : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-            }`}
+                ? dashCfgDialogRef.current?.showModal()
+                : launcherCfgDialogRef.current?.showModal()
+            }
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 px-3 py-2 text-xs font-medium shadow-xs cursor-pointer"
+            title={homeMode === 'dashboard' ? 'Nastavit zobrazené sekce přehledu' : 'Nastavit ikony panelu funkcí'}
           >
-            <LayoutDashboard className="h-4 w-4" aria-hidden="true" />
-            {t('home.modeDashboard')}
+            <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+            {homeMode === 'dashboard' ? 'Nastavit přehled' : 'Nastavit panel'}
           </button>
-          <button
-            type="button"
-            onClick={() => switchHomeMode('launcher')}
-            className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-medium transition-colors cursor-pointer ${
-              homeMode === 'launcher'
-                ? 'bg-blue-600 text-white shadow-xs'
-                : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-            }`}
+          <div
+            className="inline-flex rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-1 shadow-xs"
+            role="group"
+            aria-label="Přepínač úvodní obrazovky"
           >
-            <LayoutGrid className="h-4 w-4" aria-hidden="true" />
-            {t('home.modeLauncher')}
-          </button>
+            <button
+              type="button"
+              onClick={() => switchHomeMode('dashboard')}
+              className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-medium transition-colors cursor-pointer ${
+                homeMode === 'dashboard'
+                  ? 'bg-blue-600 text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+            >
+              <LayoutDashboard className="h-4 w-4" aria-hidden="true" />
+              {t('home.modeDashboard')}
+            </button>
+            <button
+              type="button"
+              onClick={() => switchHomeMode('launcher')}
+              className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-medium transition-colors cursor-pointer ${
+                homeMode === 'launcher'
+                  ? 'bg-blue-600 text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+            >
+              <LayoutGrid className="h-4 w-4" aria-hidden="true" />
+              {t('home.modeLauncher')}
+            </button>
+          </div>
         </div>
       </header>
 
@@ -334,12 +411,20 @@ export default function DashboardPage() {
         </section>
       ) : (
       <>
+      {dashConfig.stats && (
       <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4 mb-8">
         {cards.map((card) => {
           const Icon = card.icon;
+          const isFileCard = card.icon === FolderOpen || card.icon === FileText || card.icon === HardDrive;
+          const folderTitle = isFileCard
+            ? overview?.assignedFolder
+              ? `Počítáno pouze z přidělené složky: ${overview.assignedFolder}`
+              : 'Uživatel nemá přidělenou složku na úložišti'
+            : undefined;
           return (
             <div
               key={card.label}
+              title={folderTitle}
               className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4"
             >
               <div className="flex items-center justify-between text-slate-500 dark:text-slate-400 mb-2">
@@ -351,8 +436,10 @@ export default function DashboardPage() {
           );
         })}
       </section>
+      )}
 
       {/* Firemní nástěnka a oznámení (sloučeno do Přehledu) */}
+      {dashConfig.announcements && (
       <section className="mb-8 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5">
         <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
           <div className="flex items-center gap-2.5">
@@ -420,8 +507,10 @@ export default function DashboardPage() {
           </div>
         )}
       </section>
+      )}
 
       {/* AI přehled důležitých a nedůležitých e-mailů */}
+      {dashConfig.mailTriage && (
       <section className="mb-8 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5">
         <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
           <div className="flex items-center gap-2.5">
@@ -548,10 +637,12 @@ export default function DashboardPage() {
           </div>
         </div>
       </section>
+      )}
 
       {/* Živá Kanban tabule přímo na Dashboardu */}
-      <KanbanBoard onChange={refreshTasksSummary} />
+      {dashConfig.kanban && <KanbanBoard onChange={refreshTasksSummary} />}
 
+      {dashConfig.quickLinks && (
       <section className="grid grid-cols-1 md:grid-cols-3 gap-4">
         <Link
           href="/contacts"
@@ -593,6 +684,68 @@ export default function DashboardPage() {
           </p>
         </Link>
       </section>
+      )}
+      <dialog
+        ref={dashCfgDialogRef}
+        className="m-auto w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 p-0 shadow-2xl"
+      >
+        <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-200 dark:border-slate-800">
+          <h2 className="font-semibold text-base">Nastavení přehledu</h2>
+          <button type="button" onClick={() => dashCfgDialogRef.current?.close()} className="cursor-pointer">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+        <div className="p-5 space-y-2.5 text-sm">
+          {(
+            [
+              ['stats', 'Horní karty statistik', 'Počet složek, souborů (jen z přidělené složky), úkolů, kontaktů a úložiště'],
+              ['announcements', 'Firemní nástěnka a oznámení', 'Oznámení a pokyny pro tým'],
+              ['mailTriage', 'AI přehled e-mailů', 'Důležité a méně důležité zprávy'],
+              ['kanban', 'Živá Kanban tabule', 'Přehled a přesouvání úkolů'],
+              ['quickLinks', 'Rychlé odkazy na moduly', 'Karty Kontakty, Kalendář a Soubory'],
+            ] as Array<[keyof DashboardConfig, string, string]>
+          ).map(([key, title, desc]) => (
+            <label
+              key={key}
+              className="flex items-start gap-3 rounded-xl border border-slate-200 dark:border-slate-800 p-3 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/50"
+            >
+              <input
+                type="checkbox"
+                checked={dashConfig[key]}
+                onChange={() => toggleDashSection(key)}
+                className="mt-0.5 h-4 w-4 accent-blue-600"
+              />
+              <span>
+                <span className="block font-medium text-sm">{title}</span>
+                <span className="block text-xs text-slate-500 dark:text-slate-400">{desc}</span>
+              </span>
+            </label>
+          ))}
+        </div>
+        <div className="flex items-center justify-between px-5 py-3 border-t border-slate-200 dark:border-slate-800">
+          <button
+            type="button"
+            onClick={() => {
+              setDashConfig(DEFAULT_DASHBOARD_CONFIG);
+              try {
+                window.localStorage.setItem(DASHBOARD_CFG_KEY, JSON.stringify(DEFAULT_DASHBOARD_CONFIG));
+              } catch {
+                // ignore
+              }
+            }}
+            className="text-xs font-medium text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+          >
+            Obnovit výchozí
+          </button>
+          <button
+            type="button"
+            onClick={() => dashCfgDialogRef.current?.close()}
+            className="rounded-lg bg-blue-600 hover:bg-blue-700 text-white px-4 py-1.5 text-xs font-medium cursor-pointer"
+          >
+            Hotovo
+          </button>
+        </div>
+      </dialog>
       <dialog
         ref={annDialogRef}
         className="m-auto w-full max-w-lg rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 p-0 shadow-2xl"
@@ -664,6 +817,66 @@ export default function DashboardPage() {
       </dialog>
       </>
       )}
+      <dialog
+        ref={launcherCfgDialogRef}
+        className="m-auto w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 p-0 shadow-2xl"
+      >
+        <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-200 dark:border-slate-800">
+          <h2 className="font-semibold text-base">Nastavení panelu funkcí</h2>
+          <button type="button" onClick={() => launcherCfgDialogRef.current?.close()} className="cursor-pointer">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+        <div className="p-5 space-y-2 text-sm max-h-[60vh] overflow-y-auto">
+          <p className="text-xs text-slate-500 dark:text-slate-400 mb-2">
+            Vyber ikony, které chceš zobrazovat v panelu funkcí.
+          </p>
+          <div className="grid grid-cols-2 gap-2">
+            {permittedLauncherApps.map((app) => {
+              const Icon = app.icon;
+              const visible = !hiddenLauncherHrefs.includes(app.href);
+              return (
+                <button
+                  key={app.href}
+                  type="button"
+                  onClick={() => toggleLauncherApp(app.href)}
+                  className={`flex items-center gap-2.5 rounded-xl border px-3 py-2.5 text-left text-xs font-medium transition-colors cursor-pointer ${
+                    visible
+                      ? 'border-blue-500 bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300'
+                      : 'border-slate-200 dark:border-slate-800 text-slate-500 hover:bg-slate-50 dark:hover:bg-slate-800/60'
+                  }`}
+                >
+                  <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span className="truncate">{t(app.labelKey)}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+        <div className="flex items-center justify-between px-5 py-3 border-t border-slate-200 dark:border-slate-800">
+          <button
+            type="button"
+            onClick={() => {
+              setHiddenLauncherHrefs([]);
+              try {
+                window.localStorage.setItem(LAUNCHER_CFG_KEY, JSON.stringify([]));
+              } catch {
+                // ignore
+              }
+            }}
+            className="text-xs font-medium text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+          >
+            Obnovit výchozí
+          </button>
+          <button
+            type="button"
+            onClick={() => launcherCfgDialogRef.current?.close()}
+            className="rounded-lg bg-blue-600 hover:bg-blue-700 text-white px-4 py-1.5 text-xs font-medium cursor-pointer"
+          >
+            Hotovo
+          </button>
+        </div>
+      </dialog>
     </AppShell>
   );
 }

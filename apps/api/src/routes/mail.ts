@@ -13,6 +13,7 @@ import { isOfficeEditable } from '../lib/onlyoffice.js';
 import { enqueueDocumentIndex } from '../lib/queue.js';
 import { saveBuffer } from '../lib/storage.js';
 import { resolveStorageKeyForUserFile, resolveUserNasRoot } from './files.js';
+import { ensureAutoReplyTables, syncAccountAutoReplies } from '../lib/mailAutoSync.js';
 
 const accountSchema = z.object({
   label: z.string().min(1).max(120),
@@ -1017,6 +1018,183 @@ export async function mailRoutes(app: FastifyInstance): Promise<void> {
     } catch (err) {
       return reply.code(502).send({
         error: `E-mail se nepodařilo odeslat: ${err instanceof Error ? err.message : 'chyba SMTP'}`,
+      });
+    }
+  });
+
+  // ── Automatické stahování a pravidla potvrzení přijetí ───────────────────
+  const autoReplyRuleSchema = z.object({
+    name: z.string().min(1).max(120),
+    enabled: z.boolean().optional().default(true),
+    keywords: z.string().max(1000).optional().default(''),
+    matchField: z.enum(['any', 'subject', 'body', 'from']).optional().default('any'),
+    categories: z.string().max(500).optional().default(''),
+    replySubject: z.string().min(1).max(300),
+    replyBody: z.string().min(1).max(4000),
+  });
+
+  app.get('/mail/accounts/:id/auto-replies', async (req, reply) => {
+    const user = await requireAuth(req, reply);
+    if (!user) return;
+    await ensureAutoReplyTables();
+    const { id } = req.params as { id: string };
+    const accRes = await pool.query(
+      `SELECT id FROM mail_accounts WHERE id = $1 AND (user_id = $2 OR is_shared = TRUE) LIMIT 1`,
+      [id, user.id]
+    );
+    if (!accRes.rows[0]) return reply.code(404).send({ error: 'Účet nenalezen.' });
+
+    const [rulesRes, logRes] = await Promise.all([
+      pool.query(
+        `SELECT id, account_id, name, enabled, keywords, match_field, categories, reply_subject, reply_body, created_at, updated_at
+         FROM mail_auto_reply_rules WHERE account_id = $1 ORDER BY created_at DESC`,
+        [id]
+      ),
+      pool.query(
+        `SELECT id, rule_id, sender_email, original_subject, sent_at
+         FROM mail_auto_reply_log WHERE account_id = $1 ORDER BY sent_at DESC LIMIT 20`,
+        [id]
+      ),
+    ]);
+
+    return reply.send({
+      rules: rulesRes.rows.map((r) => ({
+        id: r.id,
+        accountId: r.account_id,
+        name: r.name,
+        enabled: Boolean(r.enabled),
+        keywords: r.keywords,
+        matchField: r.match_field,
+        categories: r.categories,
+        replySubject: r.reply_subject,
+        replyBody: r.reply_body,
+        createdAt: new Date(String(r.created_at)).toISOString(),
+        updatedAt: new Date(String(r.updated_at)).toISOString(),
+      })),
+      log: logRes.rows.map((l) => ({
+        id: l.id,
+        ruleId: l.rule_id,
+        senderEmail: l.sender_email,
+        originalSubject: l.original_subject,
+        sentAt: new Date(String(l.sent_at)).toISOString(),
+      })),
+    });
+  });
+
+  app.post('/mail/accounts/:id/auto-replies', async (req, reply) => {
+    const user = await requireAuth(req, reply);
+    if (!user) return;
+    await ensureAutoReplyTables();
+    const { id } = req.params as { id: string };
+    const parsed = autoReplyRuleSchema.safeParse(req.body);
+    if (!parsed.success) return reply.code(400).send({ error: 'Neplatná data pravidla.' });
+
+    const accRes = await pool.query(
+      `SELECT id FROM mail_accounts WHERE id = $1 AND (user_id = $2 OR is_shared = TRUE) LIMIT 1`,
+      [id, user.id]
+    );
+    if (!accRes.rows[0]) return reply.code(404).send({ error: 'Účet nenalezen.' });
+
+    const d = parsed.data;
+    const res = await pool.query(
+      `INSERT INTO mail_auto_reply_rules (account_id, name, enabled, keywords, match_field, categories, reply_subject, reply_body)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+       RETURNING id, account_id, name, enabled, keywords, match_field, categories, reply_subject, reply_body, created_at, updated_at`,
+      [id, d.name.trim(), d.enabled, d.keywords.trim(), d.matchField, d.categories.trim(), d.replySubject.trim(), d.replyBody.trim()]
+    );
+    const r = res.rows[0];
+    return reply.code(201).send({
+      rule: {
+        id: r.id,
+        accountId: r.account_id,
+        name: r.name,
+        enabled: Boolean(r.enabled),
+        keywords: r.keywords,
+        matchField: r.match_field,
+        categories: r.categories,
+        replySubject: r.reply_subject,
+        replyBody: r.reply_body,
+        createdAt: new Date(String(r.created_at)).toISOString(),
+        updatedAt: new Date(String(r.updated_at)).toISOString(),
+      },
+    });
+  });
+
+  app.patch('/mail/accounts/:id/auto-replies/:ruleId', async (req, reply) => {
+    const user = await requireAuth(req, reply);
+    if (!user) return;
+    await ensureAutoReplyTables();
+    const { id, ruleId } = req.params as { id: string; ruleId: string };
+    const parsed = autoReplyRuleSchema.partial().safeParse(req.body);
+    if (!parsed.success) return reply.code(400).send({ error: 'Neplatná data pravidla.' });
+
+    const accRes = await pool.query(
+      `SELECT id FROM mail_accounts WHERE id = $1 AND (user_id = $2 OR is_shared = TRUE) LIMIT 1`,
+      [id, user.id]
+    );
+    if (!accRes.rows[0]) return reply.code(404).send({ error: 'Účet nenalezen.' });
+
+    const d = parsed.data;
+    const res = await pool.query(
+      `UPDATE mail_auto_reply_rules
+       SET name = COALESCE($1, name),
+           enabled = COALESCE($2, enabled),
+           keywords = COALESCE($3, keywords),
+           match_field = COALESCE($4, match_field),
+           categories = COALESCE($5, categories),
+           reply_subject = COALESCE($6, reply_subject),
+           reply_body = COALESCE($7, reply_body),
+           updated_at = NOW()
+       WHERE id = $8 AND account_id = $9
+       RETURNING id, enabled`,
+      [
+        d.name?.trim() ?? null,
+        d.enabled ?? null,
+        d.keywords?.trim() ?? null,
+        d.matchField ?? null,
+        d.categories?.trim() ?? null,
+        d.replySubject?.trim() ?? null,
+        d.replyBody?.trim() ?? null,
+        ruleId,
+        id,
+      ]
+    );
+    if (!res.rows[0]) return reply.code(404).send({ error: 'Pravidlo nenalezeno.' });
+    return reply.send({ ok: true, id: res.rows[0].id, enabled: Boolean(res.rows[0].enabled) });
+  });
+
+  app.delete('/mail/accounts/:id/auto-replies/:ruleId', async (req, reply) => {
+    const user = await requireAuth(req, reply);
+    if (!user) return;
+    await ensureAutoReplyTables();
+    const { id, ruleId } = req.params as { id: string; ruleId: string };
+    const accRes = await pool.query(
+      `SELECT id FROM mail_accounts WHERE id = $1 AND (user_id = $2 OR is_shared = TRUE) LIMIT 1`,
+      [id, user.id]
+    );
+    if (!accRes.rows[0]) return reply.code(404).send({ error: 'Účet nenalezen.' });
+
+    await pool.query(`DELETE FROM mail_auto_reply_rules WHERE id = $1 AND account_id = $2`, [ruleId, id]);
+    return reply.send({ ok: true });
+  });
+
+  app.post('/mail/accounts/:id/auto-replies/run', async (req, reply) => {
+    const user = await requireAuth(req, reply);
+    if (!user) return;
+    const { id } = req.params as { id: string };
+    const accRes = await pool.query(
+      `SELECT id FROM mail_accounts WHERE id = $1 AND (user_id = $2 OR is_shared = TRUE) LIMIT 1`,
+      [id, user.id]
+    );
+    if (!accRes.rows[0]) return reply.code(404).send({ error: 'Účet nenalezen.' });
+
+    try {
+      const result = await syncAccountAutoReplies(id);
+      unreadCountCache.delete(user.id);
+      return reply.send({ ok: true, ...result });
+    } catch (err) {
+      return reply.code(502).send({
+        error: `Automatická kontrola pošty selhala: ${err instanceof Error ? err.message : 'chyba'}`,
       });
     }
   });

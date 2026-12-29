@@ -9,7 +9,13 @@ import { API_URL, apiFetch, formatBytes } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import {
   Folder,
+  FolderOpen,
   FolderPlus,
+  FolderInput,
+  ChevronRight,
+  ChevronDown,
+  PanelLeft,
+  PanelRight,
   FilePlus2,
   Upload,
   FileText,
@@ -166,7 +172,55 @@ export default function FilesPage() {
   const { t } = useI18n();
   const [viewScope, setViewScope] = useState<'mine' | 'shared'>('mine');
   const [folders, setFolders] = useState<FolderItem[]>([]);
+  const [allFolders, setAllFolders] = useState<FolderItem[]>([]);
+  const [expandedTreeIds, setExpandedTreeIds] = useState<Record<string, boolean>>({});
+  const [treeSide, setTreeSide] = useState<'left' | 'right' | 'hidden'>('left');
+  const [draggingFileId, setDraggingFileId] = useState<string | null>(null);
+  const [dropTargetId, setDropTargetId] = useState<string | null>(null);
+  const [movingFile, setMovingFile] = useState<FileItem | null>(null);
+  const moveDialogRef = useRef<HTMLDialogElement>(null);
   const [files, setFiles] = useState<FileWithShares[]>([]);
+
+  async function handleMoveFile(fileId: string, targetFolderId: string | null) {
+    setBusy(true);
+    setMessage(null);
+    try {
+      await apiFetch(`/files/${fileId}/move`, {
+        method: 'PATCH',
+        body: JSON.stringify({ folderId: targetFolderId }),
+      });
+      setMessage('Soubor byl přesunut.');
+      moveDialogRef.current?.close();
+      setMovingFile(null);
+      await loadData(currentFolder?.id ?? null, search, viewScope);
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : 'Soubor se nepodařilo přesunout.');
+    } finally {
+      setBusy(false);
+      setDraggingFileId(null);
+      setDropTargetId(null);
+    }
+  }
+
+  useEffect(() => {
+    try {
+      const savedSide = localStorage.getItem('superoffice.files.treeSide');
+      if (savedSide === 'left' || savedSide === 'right' || savedSide === 'hidden') {
+        setTreeSide(savedSide);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  function updateTreeSide(next: 'left' | 'right' | 'hidden') {
+    setTreeSide(next);
+    try {
+      localStorage.setItem('superoffice.files.treeSide', next);
+    } catch {
+      // ignore storage errors
+    }
+  }
   const [currentFolder, setCurrentFolder] = useState<FolderItem | null>(null);
   const [breadcrumb, setBreadcrumb] = useState<FolderItem[]>([]);
   const [search, setSearch] = useState('');
@@ -214,13 +268,108 @@ export default function FilesPage() {
       fileParams.set('folderId', folderId);
     }
 
-    const [fRes, dRes] = await Promise.all([
+    const [fRes, dRes, allRes] = await Promise.all([
       apiFetch<{ folders: FolderItem[] }>(`/folders${folderQuery}`),
       apiFetch<{ files: FileItem[] }>(`/files${fileParams.toString() ? `?${fileParams}` : ''}`),
+      apiFetch<{ folders: FolderItem[] }>('/folders?all=1').catch(() => ({ folders: [] })),
     ]);
     setFolders(query.trim() ? [] : fRes.folders);
     setFiles(dRes.files);
+    setAllFolders(allRes.folders);
   }, []);
+
+  function selectFolderFromTree(target: FolderItem | null) {
+    setViewScope('mine');
+    setSearch('');
+    if (!target) {
+      setCurrentFolder(null);
+      setBreadcrumb([]);
+      return;
+    }
+    const byId = new Map(allFolders.map((f) => [f.id, f]));
+    const chain: FolderItem[] = [];
+    let cur: FolderItem | undefined = target;
+    let guard = 0;
+    while (cur && guard < 20) {
+      chain.unshift(cur);
+      cur = cur.parentId ? byId.get(cur.parentId) : undefined;
+      guard++;
+    }
+    setCurrentFolder(target);
+    setBreadcrumb(chain);
+    setExpandedTreeIds((prev) => {
+      const next = { ...prev };
+      for (const item of chain) next[item.id] = true;
+      return next;
+    });
+  }
+
+  function renderTreeBranch(parentId: string | null, depth: number): React.ReactNode {
+    const children = allFolders.filter((f) => (f.parentId ?? null) === parentId);
+    if (children.length === 0) return null;
+    return (
+      <ul className={depth === 0 ? 'space-y-0.5' : 'space-y-0.5 mt-0.5'}>
+        {children.map((folder) => {
+          const hasKids = allFolders.some((f) => f.parentId === folder.id);
+          const isExpanded = Boolean(expandedTreeIds[folder.id]);
+          const isActive = viewScope === 'mine' && currentFolder?.id === folder.id;
+          return (
+            <li key={folder.id}>
+              <div
+                style={{ paddingLeft: `${8 + depth * 14}px` }}
+                onDragOver={(e) => {
+                  if (!draggingFileId) return;
+                  e.preventDefault();
+                  setDropTargetId(folder.id);
+                }}
+                onDragLeave={() => {
+                  if (dropTargetId === folder.id) setDropTargetId(null);
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  const fid = e.dataTransfer.getData('text/plain') || draggingFileId;
+                  if (fid) handleMoveFile(fid, folder.id);
+                }}
+                className={`flex items-center gap-1 pr-2 py-1.5 rounded-lg text-xs cursor-pointer transition-colors ${
+                  dropTargetId === folder.id
+                    ? 'ring-2 ring-blue-500 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-200 font-medium'
+                    : isActive
+                    ? 'bg-blue-600 text-white font-medium'
+                    : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/80'
+                }`}
+                onClick={() => selectFolderFromTree(folder)}
+              >
+                {hasKids ? (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setExpandedTreeIds((prev) => ({ ...prev, [folder.id]: !prev[folder.id] }));
+                    }}
+                    className={`p-0.5 rounded shrink-0 cursor-pointer ${
+                      isActive ? 'text-white/90 hover:bg-white/20' : 'text-slate-400 hover:text-slate-700 dark:hover:text-white'
+                    }`}
+                    aria-label={isExpanded ? 'Sbalit složku' : 'Rozbalit složku'}
+                  >
+                    {isExpanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+                  </button>
+                ) : (
+                  <span className="w-4 shrink-0" />
+                )}
+                {isExpanded || isActive ? (
+                  <FolderOpen className={`h-3.5 w-3.5 shrink-0 ${isActive ? 'text-white' : 'text-blue-600'}`} />
+                ) : (
+                  <Folder className={`h-3.5 w-3.5 shrink-0 ${isActive ? 'text-white' : 'text-blue-600'}`} />
+                )}
+                <span className="truncate">{folder.name}</span>
+              </div>
+              {hasKids && isExpanded && renderTreeBranch(folder.id, depth + 1)}
+            </li>
+          );
+        })}
+      </ul>
+    );
+  }
 
   useEffect(() => {
     loadData(currentFolder?.id ?? null, search, viewScope).catch(() => undefined);
@@ -562,6 +711,50 @@ export default function FilesPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {/* Desktop Folder Tree Position Switcher */}
+          <div
+            role="group"
+            aria-label="Pozice stromu složek"
+            className="hidden lg:inline-flex items-center rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-0.5"
+          >
+            <button
+              type="button"
+              onClick={() => updateTreeSide('left')}
+              title="Strom složek vlevo"
+              className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium cursor-pointer ${
+                treeSide === 'left'
+                  ? 'bg-slate-900 text-white dark:bg-blue-600'
+                  : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              <PanelLeft className="h-3.5 w-3.5" aria-hidden="true" />
+              Vlevo
+            </button>
+            <button
+              type="button"
+              onClick={() => updateTreeSide('right')}
+              title="Strom složek vpravo"
+              className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium cursor-pointer ${
+                treeSide === 'right'
+                  ? 'bg-slate-900 text-white dark:bg-blue-600'
+                  : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              <PanelRight className="h-3.5 w-3.5" aria-hidden="true" />
+              Vpravo
+            </button>
+            {treeSide !== 'hidden' && (
+              <button
+                type="button"
+                onClick={() => updateTreeSide('hidden')}
+                title="Skrýt strom složek"
+                className="rounded-md p-1 text-slate-400 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            )}
+          </div>
+
           <button
             type="button"
             onClick={() => docDialogRef.current?.showModal()}
@@ -598,15 +791,55 @@ export default function FilesPage() {
         </div>
       </header>
 
-      <div className="relative mb-4">
-        <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" aria-hidden="true" />
-        <input
-          type="search"
-          placeholder="Hledat soubory podle názvu…"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          className="w-full sm:w-80 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 pl-9 pr-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-        />
+      <div className="flex flex-wrap items-center gap-2.5 mb-4">
+        <div className="relative flex-1 min-w-[200px] sm:flex-none sm:w-80">
+          <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" aria-hidden="true" />
+          <input
+            type="search"
+            placeholder="Hledat soubory podle názvu…"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            className="w-full rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 pl-9 pr-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+          />
+        </div>
+        {viewScope === 'mine' && (
+          <div className="flex items-center gap-2 min-w-[200px]">
+            <label htmlFor="folderCombo" className="text-xs font-medium text-slate-500 dark:text-slate-400 shrink-0">
+              Složka:
+            </label>
+            <select
+              id="folderCombo"
+              value={currentFolder?.id ?? ''}
+              onChange={(e) => {
+                const val = e.target.value;
+                if (!val) {
+                  selectFolderFromTree(null);
+                  return;
+                }
+                const target = allFolders.find((f) => f.id === val) ?? null;
+                selectFolderFromTree(target);
+              }}
+              aria-label="Vybrat složku"
+              className="flex-1 min-w-[180px] sm:w-64 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+            >
+              <option value="">Úložiště (kořen)</option>
+              {allFolders.map((folder) => {
+                const byId = new Map(allFolders.map((f) => [f.id, f]));
+                let depth = 0;
+                let cur: FolderItem | undefined = folder;
+                while (cur?.parentId && depth < 8) {
+                  depth++;
+                  cur = byId.get(cur.parentId);
+                }
+                return (
+                  <option key={folder.id} value={folder.id}>
+                    {`${'\u00A0\u00A0'.repeat(depth)}${depth > 0 ? '└ ' : ''}${folder.name}`}
+                  </option>
+                );
+              })}
+            </select>
+          </div>
+        )}
       </div>
 
       {message && (
@@ -618,30 +851,52 @@ export default function FilesPage() {
         </div>
       )}
 
-      {folders.length > 0 && (
-        <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 mb-6">
-          {folders.map((folder) => (
+      <div className={`flex flex-col lg:flex-row gap-4 items-start ${treeSide === 'right' ? 'lg:flex-row-reverse' : ''}`}>
+        {treeSide !== 'hidden' && viewScope === 'mine' && (
+          <aside className="hidden lg:flex flex-col w-64 shrink-0 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-2.5 sticky top-4 max-h-[calc(100vh-140px)] overflow-y-auto">
+            <div className="flex items-center justify-between px-2 pb-2 mb-1.5 border-b border-slate-100 dark:border-slate-800">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                Strom složek
+              </span>
+              <span className="text-[10px] text-slate-400">{allFolders.length}</span>
+            </div>
             <button
-              key={folder.id}
               type="button"
-              onClick={() => openFolder(folder)}
-              className="flex items-start gap-3 text-left rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 hover:border-blue-400 transition-colors cursor-pointer"
+              onClick={() => selectFolderFromTree(null)}
+              onDragOver={(e) => {
+                if (!draggingFileId) return;
+                e.preventDefault();
+                setDropTargetId('__root__');
+              }}
+              onDragLeave={() => {
+                if (dropTargetId === '__root__') setDropTargetId(null);
+              }}
+              onDrop={(e) => {
+                e.preventDefault();
+                const fid = e.dataTransfer.getData('text/plain') || draggingFileId;
+                if (fid) handleMoveFile(fid, null);
+              }}
+              className={`w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs mb-1 cursor-pointer transition-colors ${
+                dropTargetId === '__root__'
+                  ? 'ring-2 ring-blue-500 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-200 font-medium'
+                  : !currentFolder
+                  ? 'bg-blue-600 text-white font-medium'
+                  : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/80'
+              }`}
             >
-              <Folder className="h-5 w-5 text-blue-600 shrink-0 mt-0.5" aria-hidden="true" />
-              <div className="min-w-0">
-                <p className="font-medium text-sm truncate">{folder.name}</p>
-                {(folder.customerRef || folder.orderRef) && (
-                  <p className="text-xs text-slate-500 truncate mt-0.5">
-                    {[folder.customerRef, folder.orderRef].filter(Boolean).join(' · ')}
-                  </p>
-                )}
-              </div>
+              <FolderOpen className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span className="truncate">Úložiště</span>
             </button>
-          ))}
-        </section>
-      )}
+            {allFolders.length === 0 ? (
+              <p className="px-2.5 py-3 text-[11px] text-slate-400">Zatím žádné složky.</p>
+            ) : (
+              renderTreeBranch(null, 0)
+            )}
+          </aside>
+        )}
 
-      <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
+        <div className="flex-1 min-w-0 w-full">
+          <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
         <table className="w-full text-sm text-left">
           <thead className="border-b border-slate-200 dark:border-slate-800 text-xs uppercase text-slate-500 dark:text-slate-400">
             <tr>
@@ -676,8 +931,20 @@ export default function FilesPage() {
                 return (
                 <tr
                   key={file.id}
+                  draggable={viewScope === 'mine'}
+                  onDragStart={(e) => {
+                    setDraggingFileId(file.id);
+                    e.dataTransfer.setData('text/plain', file.id);
+                    e.dataTransfer.effectAllowed = 'move';
+                  }}
+                  onDragEnd={() => {
+                    setDraggingFileId(null);
+                    setDropTargetId(null);
+                  }}
                   onClick={openFile}
-                  className="hover:bg-slate-50 dark:hover:bg-slate-800/50 cursor-pointer transition-colors"
+                  className={`hover:bg-slate-50 dark:hover:bg-slate-800/50 cursor-pointer transition-colors ${
+                    draggingFileId === file.id ? 'opacity-50' : ''
+                  }`}
                 >
                   <td className="px-4 py-3">
                     <div className="flex items-center gap-3 min-w-0">
@@ -780,6 +1047,20 @@ export default function FilesPage() {
                       >
                         <Download className="h-4 w-4" aria-hidden="true" />
                       </a>
+                      {viewScope === 'mine' && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMovingFile(file);
+                            moveDialogRef.current?.showModal();
+                          }}
+                          className="p-1.5 rounded-md text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                          title="Přesunout do složky"
+                          aria-label={`Přesunout ${file.name}`}
+                        >
+                          <FolderInput className="h-4 w-4" aria-hidden="true" />
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => handleShare(file)}
@@ -805,6 +1086,58 @@ export default function FilesPage() {
           </tbody>
         </table>
       </div>
+        </div>
+      </div>
+
+      {/* Move File Dialog */}
+      <dialog
+        ref={moveDialogRef}
+        className="fixed inset-0 m-auto w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-0 text-slate-900 dark:text-slate-100 shadow-2xl overflow-hidden"
+      >
+        <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+          <h2 className="text-base font-semibold flex items-center gap-2 truncate">
+            <FolderInput className="h-4 w-4 text-blue-600 shrink-0" aria-hidden="true" />
+            <span className="truncate">Přesunout soubor</span>
+          </h2>
+          <button type="button" onClick={() => moveDialogRef.current?.close()} className="cursor-pointer p-1">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+        <div className="p-4 space-y-2 max-h-[60vh] overflow-y-auto text-sm">
+          {movingFile && (
+            <p className="text-xs text-slate-500 dark:text-slate-400 mb-2 truncate">
+              Soubor: <strong className="text-slate-700 dark:text-slate-200">{movingFile.name}</strong>
+            </p>
+          )}
+          <button
+            type="button"
+            disabled={busy || !movingFile || movingFile.folderId === null}
+            onClick={() => movingFile && handleMoveFile(movingFile.id, null)}
+            className="w-full flex items-center gap-2.5 rounded-xl border border-slate-200 dark:border-slate-800 px-3 py-2 text-left text-xs font-medium hover:bg-blue-50 dark:hover:bg-blue-950/40 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+          >
+            <FolderOpen className="h-4 w-4 text-blue-600 shrink-0" aria-hidden="true" />
+            <span>Úložiště (kořen)</span>
+          </button>
+          {allFolders.map((folder) => {
+            const isCurrent = movingFile?.folderId === folder.id;
+            return (
+              <button
+                key={folder.id}
+                type="button"
+                disabled={busy || !movingFile || isCurrent}
+                onClick={() => movingFile && handleMoveFile(movingFile.id, folder.id)}
+                className="w-full flex items-center justify-between gap-2 rounded-xl border border-slate-200 dark:border-slate-800 px-3 py-2 text-left text-xs font-medium hover:bg-blue-50 dark:hover:bg-blue-950/40 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+              >
+                <span className="flex items-center gap-2.5 min-w-0">
+                  <Folder className="h-4 w-4 text-amber-500 shrink-0" aria-hidden="true" />
+                  <span className="truncate">{folder.name}</span>
+                </span>
+                {isCurrent && <span className="text-[10px] text-slate-400 shrink-0">Aktuální</span>}
+              </button>
+            );
+          })}
+        </div>
+      </dialog>
 
       {/* Native modal dialog: Nový dokument */}
       <dialog

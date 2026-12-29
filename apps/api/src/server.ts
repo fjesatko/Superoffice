@@ -23,6 +23,7 @@ import { passkeysRoutes } from './routes/passkeys.js';
 import { notificationsRoutes } from './routes/notifications.js';
 import { workspaceRoutes } from './routes/workspace.js';
 import { searchRoutes } from './routes/search.js';
+import { startMailAutoSync } from './lib/mailAutoSync.js';
 
 async function bootstrap() {
   await ensureStorageDir();
@@ -64,6 +65,7 @@ async function bootstrap() {
   await app.register(searchRoutes);
 
   await app.listen({ port: config.port, host: '0.0.0.0' });
+  startMailAutoSync();
   console.log(`SuperOffice API běží na portu ${config.port}`);
 }
 

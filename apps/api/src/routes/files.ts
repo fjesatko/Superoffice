@@ -88,28 +88,37 @@ export async function filesRoutes(app: FastifyInstance): Promise<void> {
     const user = await requireAuth(req, reply);
     if (!user) return;
 
-    const nasRoot = await resolveUserNasRoot(user.nasFolder);
+    const assignedNasRoot = (user.nasFolder ?? '').replace(/^\/+|\/+$/g, '');
+    if (!assignedNasRoot || assignedNasRoot.includes('..')) {
+      return reply.send({
+        foldersCount: 0,
+        filesCount: 0,
+        activeSharesCount: 0,
+        totalBytes: 0,
+        assignedFolder: null,
+      });
+    }
 
     const [foldersRes, filesRes, sharesRes, sizeRes] = await Promise.all([
       pool.query(
-        `SELECT COUNT(*)::int AS count FROM folders WHERE nas_root IS NOT DISTINCT FROM $1`,
-        [nasRoot]
+        `SELECT COUNT(*)::int AS count FROM folders WHERE nas_root = $1`,
+        [assignedNasRoot]
       ),
       pool.query(
-        `SELECT COUNT(*)::int AS count FROM files WHERE nas_root IS NOT DISTINCT FROM $1`,
-        [nasRoot]
+        `SELECT COUNT(*)::int AS count FROM files WHERE nas_root = $1`,
+        [assignedNasRoot]
       ),
       pool.query(
         `SELECT COUNT(*)::int AS count
          FROM share_links sl
          JOIN files f ON f.id = sl.file_id
          WHERE (sl.expires_at IS NULL OR sl.expires_at > NOW())
-           AND f.nas_root IS NOT DISTINCT FROM $1`,
-        [nasRoot]
+           AND f.nas_root = $1`,
+        [assignedNasRoot]
       ),
       pool.query(
-        `SELECT COALESCE(SUM(size_bytes), 0)::bigint AS total FROM files WHERE nas_root IS NOT DISTINCT FROM $1`,
-        [nasRoot]
+        `SELECT COALESCE(SUM(size_bytes), 0)::bigint AS total FROM files WHERE nas_root = $1`,
+        [assignedNasRoot]
       ),
     ]);
 
@@ -118,6 +127,7 @@ export async function filesRoutes(app: FastifyInstance): Promise<void> {
       filesCount: filesRes.rows[0].count,
       activeSharesCount: sharesRes.rows[0].count,
       totalBytes: Number(sizeRes.rows[0].total),
+      assignedFolder: assignedNasRoot,
     });
   });
 
@@ -127,9 +137,17 @@ export async function filesRoutes(app: FastifyInstance): Promise<void> {
     maybeTriggerNasSync();
 
     const nasRoot = await resolveUserNasRoot(user.nasFolder);
-    const { parentId } = req.query as { parentId?: string };
+    const { parentId, all } = req.query as { parentId?: string; all?: string };
 
-    const res = parentId
+    const res = all === '1'
+      ? await pool.query(
+          `SELECT id, name, parent_id, customer_ref, order_ref, created_at
+           FROM folders
+           WHERE ($1::text IS NULL AND nas_root IS NULL) OR nas_root = $1
+           ORDER BY name ASC`,
+          [nasRoot]
+        )
+      : parentId
       ? await pool.query(
           `SELECT id, name, parent_id, customer_ref, order_ref, created_at
            FROM folders
@@ -504,6 +522,75 @@ export async function filesRoutes(app: FastifyInstance): Promise<void> {
         error: `Nepodařilo se převést ${src.name}: ${err instanceof Error ? err.message : 'neplatný formát'}`,
       });
     }
+  });
+
+  app.patch('/files/:id/move', async (req, reply) => {
+    const user = await requireAuth(req, reply);
+    if (!user) return;
+
+    const { id } = req.params as { id: string };
+    const parsed = z.object({ folderId: z.string().uuid().nullable() }).safeParse(req.body ?? {});
+    if (!parsed.success) {
+      return reply.code(400).send({ error: 'Neplatná cílová složka.' });
+    }
+
+    const fileRes = await pool.query(
+      `SELECT id, name, folder_id, storage_key, extension, nas_root FROM files WHERE id = $1 LIMIT 1`,
+      [id]
+    );
+    const file = fileRes.rows[0];
+    if (!file) return reply.code(404).send({ error: 'Soubor nenalezen.' });
+
+    const targetFolderId = parsed.data.folderId;
+    if (targetFolderId) {
+      const fRes = await pool.query(`SELECT id FROM folders WHERE id = $1 LIMIT 1`, [targetFolderId]);
+      if (!fRes.rows[0]) return reply.code(404).send({ error: 'Cílová složka nenalezena.' });
+    }
+
+    if ((file.folder_id ?? null) === targetFolderId) {
+      return reply.send({ ok: true, folderId: targetFolderId });
+    }
+
+    let nextStorageKey = String(file.storage_key);
+    let nextName = String(file.name);
+    const nasRoot = (file.nas_root as string | null) ?? null;
+
+    // Physically move the file on disk when using NAS folder layout
+    if (nasRoot) {
+      try {
+        const { renameSync, mkdirSync } = await import('node:fs');
+        const oldPath = resolveSafeStoragePath(nextStorageKey);
+        const candidateKey = await resolveStorageKeyForUserFile(
+          nasRoot,
+          targetFolderId,
+          String(file.name),
+          String(file.extension || '')
+        );
+        const newPath = resolveSafeStoragePath(candidateKey);
+        mkdirSync(path.dirname(newPath), { recursive: true });
+        if (existsSync(oldPath)) {
+          renameSync(oldPath, newPath);
+          nextStorageKey = candidateKey;
+          nextName = path.basename(candidateKey);
+        }
+      } catch {
+        // Fallback: keep DB folder_id updated even if storage move is skipped
+      }
+    }
+
+    await pool.query(
+      `UPDATE files
+       SET folder_id = $1, storage_key = $2, name = $3, updated_at = NOW()
+       WHERE id = $4`,
+      [targetFolderId, nextStorageKey, nextName, id]
+    );
+    await logAudit(user.id, 'file.move', 'file', id, {
+      fromFolderId: file.folder_id,
+      toFolderId: targetFolderId,
+      name: nextName,
+    });
+
+    return reply.send({ ok: true, folderId: targetFolderId, name: nextName });
   });
 
   app.get('/files/:id/download', async (req, reply) => {
