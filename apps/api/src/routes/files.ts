@@ -83,6 +83,45 @@ export async function resolveUserNasRoot(userNasFolder: string | null | undefine
   return null;
 }
 
+const SAFE_INLINE_MIMES = new Set([
+  'application/pdf',
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'image/gif',
+  'text/plain',
+]);
+
+async function assertFileAccess(
+  user: { id: string; role: string; nasFolder?: string | null },
+  fileId: string,
+  mode: 'view' | 'edit' | 'manage'
+): Promise<{ allowed: boolean; status: number; error?: string }> {
+  const res = await pool.query(
+    `SELECT id, uploaded_by, nas_root FROM files WHERE id = $1 LIMIT 1`,
+    [fileId]
+  );
+  const file = res.rows[0];
+  if (!file) return { allowed: false, status: 404, error: 'Soubor nenalezen.' };
+  if (user.role === 'admin') return { allowed: true, status: 200 };
+
+  const userNasRoot = (user.nasFolder ?? '').replace(/^\/+|\/+$/g, '');
+  if (file.uploaded_by === user.id) return { allowed: true, status: 200 };
+  if (userNasRoot && file.nas_root === userNasRoot) return { allowed: true, status: 200 };
+
+  if (mode !== 'manage') {
+    const shareRes = await pool.query(
+      `SELECT permission FROM file_shares WHERE file_id = $1 AND shared_with_user_id = $2 LIMIT 1`,
+      [fileId, user.id]
+    );
+    const perm = shareRes.rows[0]?.permission as string | undefined;
+    if (perm === 'edit' || (perm === 'view' && mode === 'view')) {
+      return { allowed: true, status: 200 };
+    }
+  }
+  return { allowed: false, status: 403, error: 'Nemáte oprávnění k tomuto souboru.' };
+}
+
 export async function filesRoutes(app: FastifyInstance): Promise<void> {
   app.get('/files/overview', async (req, reply) => {
     const user = await requireAuth(req, reply);
@@ -443,6 +482,9 @@ export async function filesRoutes(app: FastifyInstance): Promise<void> {
     if (!user) return;
 
     const { id } = req.params as { id: string };
+    const access = await assertFileAccess(user, id, 'view');
+    if (!access.allowed) return reply.code(access.status).send({ error: access.error });
+
     const res = await pool.query(
       `SELECT id, folder_id, name, extension, storage_key, nas_root
        FROM files
@@ -529,6 +571,9 @@ export async function filesRoutes(app: FastifyInstance): Promise<void> {
     if (!user) return;
 
     const { id } = req.params as { id: string };
+    const access = await assertFileAccess(user, id, 'edit');
+    if (!access.allowed) return reply.code(access.status).send({ error: access.error });
+
     const parsed = z.object({ folderId: z.string().uuid().nullable() }).safeParse(req.body ?? {});
     if (!parsed.success) {
       return reply.code(400).send({ error: 'Neplatná cílová složka.' });
@@ -598,6 +643,9 @@ export async function filesRoutes(app: FastifyInstance): Promise<void> {
     if (!user) return;
 
     const { id } = req.params as { id: string };
+    const access = await assertFileAccess(user, id, 'view');
+    if (!access.allowed) return reply.code(access.status).send({ error: access.error });
+
     const res = await pool.query(
       `SELECT name, mime_type, storage_key FROM files WHERE id = $1 LIMIT 1`,
       [id]
@@ -609,7 +657,10 @@ export async function filesRoutes(app: FastifyInstance): Promise<void> {
     await logAudit(user.id, 'file.download', 'file', id, { name: file.name });
 
     const { inline } = req.query as { inline?: string };
-    const disposition = inline === '1' || inline === 'true' ? 'inline' : 'attachment';
+    const baseMime = String(file.mime_type || 'application/octet-stream').split(';')[0].trim().toLowerCase();
+    const allowInline = (inline === '1' || inline === 'true') && SAFE_INLINE_MIMES.has(baseMime);
+    const disposition = allowInline ? 'inline' : 'attachment';
+    reply.header('X-Content-Type-Options', 'nosniff');
     reply.header('Content-Type', file.mime_type);
     reply.header('Content-Disposition', `${disposition}; filename*=UTF-8''${encodeURIComponent(file.name)}`);
     return reply.send(buf);
@@ -620,6 +671,9 @@ export async function filesRoutes(app: FastifyInstance): Promise<void> {
     if (!user) return;
 
     const { id } = req.params as { id: string };
+    const access = await assertFileAccess(user, id, 'manage');
+    if (!access.allowed) return reply.code(access.status).send({ error: access.error });
+
     const versionsRes = await pool.query(`SELECT storage_key FROM file_versions WHERE file_id = $1`, [id]);
     const deleted = await pool.query(`DELETE FROM files WHERE id = $1 RETURNING name, storage_key`, [id]);
     if (!deleted.rows[0]) return reply.code(404).send({ error: 'Soubor nenalezen.' });
@@ -675,6 +729,9 @@ export async function filesRoutes(app: FastifyInstance): Promise<void> {
     if (!user) return;
 
     const { id } = req.params as { id: string };
+    const access = await assertFileAccess(user, id, 'manage');
+    if (!access.allowed) return reply.code(access.status).send({ error: access.error });
+
     const [realUserShares, linksRes] = await Promise.all([
       pool.query(
         `SELECT fs.id, fs.permission, fs.created_at, u.id AS user_id, u.full_name, u.email, u.role
@@ -719,6 +776,9 @@ export async function filesRoutes(app: FastifyInstance): Promise<void> {
     if (!user) return;
 
     const { id } = req.params as { id: string };
+    const access = await assertFileAccess(user, id, 'manage');
+    if (!access.allowed) return reply.code(access.status).send({ error: access.error });
+
     const schema = z.object({
       userId: z.string().uuid(),
       permission: z.enum(['view', 'edit']).default('view'),
@@ -754,6 +814,9 @@ export async function filesRoutes(app: FastifyInstance): Promise<void> {
     const user = await requireAuth(req, reply);
     if (!user) return;
     const { id, userId } = req.params as { id: string; userId: string };
+    const access = await assertFileAccess(user, id, 'manage');
+    if (!access.allowed) return reply.code(access.status).send({ error: access.error });
+
     await pool.query(`DELETE FROM file_shares WHERE file_id = $1 AND shared_with_user_id = $2`, [id, userId]);
     await logAudit(user.id, 'file.share.user.revoke', 'file', id, { userId });
     return reply.send({ ok: true });
@@ -764,6 +827,9 @@ export async function filesRoutes(app: FastifyInstance): Promise<void> {
     if (!user) return;
 
     const { id } = req.params as { id: string };
+    const access = await assertFileAccess(user, id, 'manage');
+    if (!access.allowed) return reply.code(access.status).send({ error: access.error });
+
     const parsed = createShareSchema.safeParse(req.body ?? {});
     if (!parsed.success) return reply.code(400).send({ error: 'Neplatné parametry sdílení.' });
 

@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { config } from '../config.js';
 import { pool, logAudit } from '../db/index.js';
 import { createSession, requireAuth } from '../lib/auth.js';
+import { checkRateLimit } from '../lib/rateLimit.js';
 
 function getRpIdAndOrigins(req: FastifyRequest): { rpId: string; allowedOrigins: Set<string> } {
   const allowedOrigins = new Set<string>([
@@ -12,14 +13,17 @@ function getRpIdAndOrigins(req: FastifyRequest): { rpId: string; allowedOrigins:
     'http://127.0.0.1:6700',
     'http://localhost:3000',
     'http://127.0.0.1:3000',
+    ...(process.env.ALLOWED_ORIGINS ?? '')
+      .split(',')
+      .map((s) => s.trim().replace(/\/$/, ''))
+      .filter(Boolean),
   ]);
-  const originHeader = req.headers.origin;
+  const originHeader = req.headers.origin?.replace(/\/$/, '');
   let rpId = 'localhost';
   try {
-    const source = originHeader || config.publicWebUrl;
-    const u = new URL(source);
+    const trustedSource = originHeader && allowedOrigins.has(originHeader) ? originHeader : config.publicWebUrl;
+    const u = new URL(trustedSource);
     rpId = u.hostname;
-    if (originHeader) allowedOrigins.add(u.origin);
   } catch {
     rpId = 'localhost';
   }
@@ -183,6 +187,11 @@ export async function passkeysRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.post('/auth/passkeys/login/options', async (req, reply) => {
+    const rl = checkRateLimit(`passkey-opt:${req.ip}`, 20, 60_000);
+    if (!rl.ok) {
+      reply.header('Retry-After', String(rl.retryAfterSec));
+      return reply.code(429).send({ error: 'Příliš mnoho požadavků. Zkuste to za chvíli.' });
+    }
     const body = (req.body as { email?: string } | undefined) ?? {};
     await pool.query(`DELETE FROM webauthn_challenges WHERE expires_at < NOW()`);
 
@@ -216,6 +225,11 @@ export async function passkeysRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.post('/auth/passkeys/login/verify', async (req, reply) => {
+    const rl = checkRateLimit(`passkey-verify:${req.ip}`, 20, 60_000);
+    if (!rl.ok) {
+      reply.header('Retry-After', String(rl.retryAfterSec));
+      return reply.code(429).send({ error: 'Příliš mnoho pokusů o přihlášení. Zkuste to za chvíli.' });
+    }
     const schema = z.object({
       credentialId: z.string().min(8).max(512),
       clientDataJSON: z.string().min(10),

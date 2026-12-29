@@ -4,6 +4,15 @@ All notable changes to **SuperOffice** are documented in this file.
 
 ## [2026-12-29]
 
+### Security
+- **File Authorization (IDOR):** added `assertFileAccess(user, fileId, 'view' | 'edit' | 'manage')` to file `download`, `delete`, `move`, `convert`, `share`, `shares` (GET), and `shares/user` (POST/DELETE).
+- **Safe Inline Downloads:** restricted `?inline=1` to safe MIME types (`application/pdf`, `image/png`, `image/jpeg`, `image/webp`, `image/gif`, `text/plain`) and added `X-Content-Type-Options: nosniff`.
+- **CORS & WebAuthn Origin Hardening:** replaced `origin: true` with an explicit whitelist (`PUBLIC_WEB_URL`, local dev origins, optional `ALLOWED_ORIGINS`) and stopped trusting arbitrary `Origin` headers in WebAuthn registration/login.
+- **Rate Limiting:** added sliding-window rate limits (`rateLimit.ts`) to `POST /auth/login` and WebAuthn login endpoints.
+- **IMAP TLS & HTML Sanitization:** restored TLS certificate verification in `mailAutoSync.ts` (opt-in `IMAP_ALLOW_SELF_SIGNED=true` only) and sanitized quoted HTML emails before inserting into the `contentEditable` composer.
+- **ONLYOFFICE Callback SSRF Check:** validated `body.url` protocol and hostname against `config.publicOnlyOfficeUrl` / `onlyoffice` before fetching.
+- **Security Headers & Secret Check:** added `X-Content-Type-Options`, `X-Frame-Options: SAMEORIGIN`, and `Referrer-Policy` headers on API responses, plus production warnings (and optional `STRICT_SECRETS=true` fail-fast) for weak default secrets.
+
 ### Added
 - **Mobile Navigation & App Shell**
   - Added a sticky mobile top header with hamburger menu, logo, quick search, and notifications bell with unread badge.

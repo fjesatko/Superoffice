@@ -13,6 +13,7 @@ import {
   verifyPassword,
 } from '../lib/auth.js';
 import { syncNasFolder } from '../lib/nasSync.js';
+import { checkRateLimit } from '../lib/rateLimit.js';
 
 const nasFolderSchema = z
   .string()
@@ -44,6 +45,11 @@ const avatarUrlSchema = z
 
 export async function authRoutes(app: FastifyInstance): Promise<void> {
   app.post('/auth/login', async (req, reply) => {
+    const rl = checkRateLimit(`login:${req.ip}`, 15, 60_000);
+    if (!rl.ok) {
+      reply.header('Retry-After', String(rl.retryAfterSec));
+      return reply.code(429).send({ error: 'Příliš mnoho pokusů o přihlášení. Zkuste to za chvíli.' });
+    }
     const parsed = loginSchema.safeParse(req.body);
     if (!parsed.success) {
       return reply.code(400).send({ error: 'Zadejte platný e-mail a heslo.' });

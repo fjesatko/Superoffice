@@ -34,8 +34,31 @@ async function bootstrap() {
 
   const app = Fastify({ logger: true });
 
+  app.addHook('onSend', async (_req, reply, payload) => {
+    reply.header('X-Content-Type-Options', 'nosniff');
+    reply.header('X-Frame-Options', 'SAMEORIGIN');
+    reply.header('Referrer-Policy', 'strict-origin-when-cross-origin');
+    return payload;
+  });
+
+  const allowedCorsOrigins = new Set<string>([
+    config.publicWebUrl,
+    'http://localhost:6700',
+    'http://127.0.0.1:6700',
+    'http://localhost:3000',
+    'http://127.0.0.1:3000',
+    ...(process.env.ALLOWED_ORIGINS ?? '')
+      .split(',')
+      .map((s) => s.trim().replace(/\/$/, ''))
+      .filter(Boolean),
+  ]);
+
   await app.register(cors, {
-    origin: true,
+    origin(origin, cb) {
+      if (!origin) return cb(null, true);
+      if (allowedCorsOrigins.has(origin.replace(/\/$/, ''))) return cb(null, true);
+      return cb(new Error('Origin not allowed by CORS'), false);
+    },
     credentials: true,
     methods: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization'],

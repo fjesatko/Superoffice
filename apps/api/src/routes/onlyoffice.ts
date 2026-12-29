@@ -121,7 +121,23 @@ export async function onlyOfficeRoutes(app: FastifyInstance): Promise<void> {
     const body = req.body as { status?: number; url?: string };
     // Status 2 = připraven k uložení, 6 = vynucené uložení
     if ((body?.status === 2 || body?.status === 6) && body.url) {
-      const response = await fetch(body.url);
+      let targetUrl: URL;
+      try {
+        targetUrl = new URL(body.url);
+      } catch {
+        return reply.code(400).send({ error: 1 });
+      }
+      const allowedHosts = new Set<string>(['onlyoffice', 'localhost', '127.0.0.1']);
+      try {
+        allowedHosts.add(new URL(config.publicOnlyOfficeUrl).hostname);
+      } catch {
+        // ignore invalid config URL
+      }
+      if ((targetUrl.protocol !== 'http:' && targetUrl.protocol !== 'https:') || !allowedHosts.has(targetUrl.hostname)) {
+        return reply.code(400).send({ error: 1 });
+      }
+
+      const response = await fetch(targetUrl.toString());
       if (!response.ok) {
         return reply.code(502).send({ error: 1 });
       }

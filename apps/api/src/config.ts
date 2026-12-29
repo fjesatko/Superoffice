@@ -21,3 +21,17 @@ export const config = {
   sessionCookieName: 'so_session',
   sessionTtlDays: 14,
 };
+
+if (config.nodeEnv === 'production') {
+  const weak: string[] = [];
+  if (config.sessionSecret.startsWith('dev_') || config.sessionSecret.startsWith('change_me')) weak.push('SESSION_SECRET');
+  if (config.onlyOfficeJwtSecret.startsWith('dev_') || config.onlyOfficeJwtSecret.startsWith('change_me')) weak.push('ONLYOFFICE_JWT_SECRET');
+  if (config.encryptionKey.startsWith('dev_') || config.encryptionKey.startsWith('change_me')) weak.push('ENCRYPTION_KEY');
+  if (config.adminPassword === 'admin1234' || config.adminPassword.startsWith('change_me')) weak.push('ADMIN_PASSWORD');
+  if (weak.length > 0) {
+    console.warn(`[SECURITY WARNING] Slabé nebo výchozí tajné hodnoty v produkci: ${weak.join(', ')}. Nastavte silné hodnoty v .env!`);
+    if (process.env.STRICT_SECRETS === 'true') {
+      throw new Error(`STRICT_SECRETS=true: chybí silné hodnoty pro: ${weak.join(', ')}`);
+    }
+  }
+}

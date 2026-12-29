@@ -821,9 +821,16 @@ export default function MailPage() {
         source.messageId ? [...source.references, source.messageId] : source.references
       );
       composerDialogRef.current?.showModal();
+      const sanitizeHtmlForEditor = (raw: string) =>
+        raw
+          .replace(/<\s*(script|iframe|object|embed|style|form|meta|link|base)[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/gi, '')
+          .replace(/<\s*(script|iframe|object|embed|style|form|meta|link|base)[^>]*\/?>/gi, '')
+          .replace(/\s+on[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+          .replace(/(href|src)\s*=\s*(['"])\s*(javascript:|data:\s*text\/html)[\s\S]*?\2/gi, '$1=$2#$2');
+      const safeQuotedBody = sanitizeHtmlForEditor(quotedBody);
       setTimeout(() => {
         if (editorRef.current) {
-          editorRef.current.innerHTML = `<p><br></p>${sigHtml}<blockquote style="border-left:3px solid #cbd5e1;margin:12px 0;padding-left:12px;color:#475569"><p style="font-size:12px;margin:0 0 6px">${quotedMeta}</p>${quotedBody}</blockquote>`;
+          editorRef.current.innerHTML = `<p><br></p>${sigHtml}<blockquote style="border-left:3px solid #cbd5e1;margin:12px 0;padding-left:12px;color:#475569"><p style="font-size:12px;margin:0 0 6px">${quotedMeta}</p>${safeQuotedBody}</blockquote>`;
           editorRef.current.focus();
         }
       }, 0);
@@ -836,9 +843,16 @@ export default function MailPage() {
       setInReplyTo(undefined);
       setReferences([]);
       composerDialogRef.current?.showModal();
+      const sanitizeHtmlForEditor = (raw: string) =>
+        raw
+          .replace(/<\s*(script|iframe|object|embed|style|form|meta|link|base)[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/gi, '')
+          .replace(/<\s*(script|iframe|object|embed|style|form|meta|link|base)[^>]*\/?>/gi, '')
+          .replace(/\s+on[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+          .replace(/(href|src)\s*=\s*(['"])\s*(javascript:|data:\s*text\/html)[\s\S]*?\2/gi, '$1=$2#$2');
+      const safeQuotedBody = sanitizeHtmlForEditor(quotedBody);
       setTimeout(() => {
         if (editorRef.current) {
-          editorRef.current.innerHTML = `<p><br></p><div style="border-top:1px solid #cbd5e1;margin-top:12px;padding-top:8px;color:#475569"><p style="font-size:12px;margin:0 0 6px"><strong>---------- Přeposlaná zpráva ----------</strong><br/>Od: ${escapeHtml(source.from)} &lt;${escapeHtml(source.fromAddress)}&gt;<br/>Předmět: ${escapeHtml(source.subject)}</p>${quotedBody}</div>`;
+          editorRef.current.innerHTML = `<p><br></p><div style="border-top:1px solid #cbd5e1;margin-top:12px;padding-top:8px;color:#475569"><p style="font-size:12px;margin:0 0 6px"><strong>---------- Přeposlaná zpráva ----------</strong><br/>Od: ${escapeHtml(source.from)} &lt;${escapeHtml(source.fromAddress)}&gt;<br/>Předmět: ${escapeHtml(source.subject)}</p>${safeQuotedBody}</div>`;
           editorRef.current.focus();
         }
       }, 0);

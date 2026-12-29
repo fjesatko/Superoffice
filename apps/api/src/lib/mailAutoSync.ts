@@ -140,7 +140,7 @@ export async function syncAccountAutoReplies(accountId: string): Promise<{ check
     logger: false,
     connectionTimeout: 12000,
     greetingTimeout: 12000,
-    tls: { rejectUnauthorized: false },
+    ...(process.env.IMAP_ALLOW_SELF_SIGNED === 'true' ? { tls: { rejectUnauthorized: false } } : {}),
   });
 
   let checked = 0;
