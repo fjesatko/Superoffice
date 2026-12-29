@@ -41,53 +41,8 @@ async function bootstrap() {
     return payload;
   });
 
-  const allowedCorsOrigins = new Set<string>([
-    config.publicWebUrl,
-    'http://localhost:6700',
-    'http://127.0.0.1:6700',
-    'http://localhost:3000',
-    'http://127.0.0.1:3000',
-    ...(process.env.ALLOWED_ORIGINS ?? '')
-      .split(',')
-      .map((s) => s.trim().replace(/\/$/, ''))
-      .filter(Boolean),
-  ]);
-
-  function isTrustedOrigin(origin: string): boolean {
-    const clean = origin.replace(/\/$/, '');
-    if (allowedCorsOrigins.has(clean)) return true;
-    try {
-      const host = new URL(clean).hostname.toLowerCase();
-      // Allow private LAN IPs and Synology/local hostnames so LAN/NAS access always works
-      if (
-        host === 'localhost' ||
-        host === '127.0.0.1' ||
-        host.endsWith('.local') ||
-        host.endsWith('.synology.me') ||
-        host.endsWith('.ts.net') ||
-        /^192\.168\.\d{1,3}\.\d{1,3}$/.test(host) ||
-        /^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host) ||
-        /^172\.(1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3}$/.test(host)
-      ) {
-        return true;
-      }
-      // Also allow matching hostname against PUBLIC_WEB_URL regardless of port/protocol
-      try {
-        if (host === new URL(config.publicWebUrl).hostname.toLowerCase()) return true;
-      } catch {
-        // ignore invalid PUBLIC_WEB_URL
-      }
-    } catch {
-      return false;
-    }
-    return false;
-  }
-
   await app.register(cors, {
-    origin(origin, cb) {
-      if (!origin || isTrustedOrigin(origin)) return cb(null, true);
-      return cb(null, false);
-    },
+    origin: true,
     credentials: true,
     methods: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization'],

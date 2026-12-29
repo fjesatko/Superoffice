@@ -21,9 +21,10 @@ function getRpIdAndOrigins(req: FastifyRequest): { rpId: string; allowedOrigins:
   const originHeader = req.headers.origin?.replace(/\/$/, '');
   let rpId = 'localhost';
   try {
-    const trustedSource = originHeader && allowedOrigins.has(originHeader) ? originHeader : config.publicWebUrl;
-    const u = new URL(trustedSource);
+    const source = originHeader || config.publicWebUrl;
+    const u = new URL(source);
     rpId = u.hostname;
+    if (originHeader) allowedOrigins.add(originHeader);
   } catch {
     rpId = 'localhost';
   }
