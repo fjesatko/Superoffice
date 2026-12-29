@@ -966,6 +966,23 @@ export const CS_TO_EN: Record<string, string> = {
   'Aktuální': 'Current',
   'Složka:': 'Folder:',
   'Vybrat složku': 'Select folder',
+
+  // AI Asistent v editoru ONLYOFFICE
+  'AI Asistent': 'AI Assistant',
+  'AI Asistent dokumentu': 'Document AI Assistant',
+  'Rychlé šablony': 'Quick templates',
+  'Obchodní nabídka': 'Business proposal',
+  'Smlouva': 'Contract',
+  'Zápis z porady': 'Meeting minutes',
+  'Oficiální dopis': 'Official letter',
+  'Jaký dokument nebo text chceš vytvořit?': 'What document or text do you want to create?',
+  'Vygenerovat text': 'Generate text',
+  'Generuji…': 'Generating…',
+  'Vygenerovaný text (můžeš před vložením upravit)': 'Generated text (you can edit before inserting)',
+  'Doplnit do dokumentu': 'Insert into document',
+  'Text byl vygenerován. Můžeš ho upravit a vložit do dokumentu.': 'Text generated. You can edit and insert it into the document.',
+  'Text byl vložen přímo do dokumentu. Obnovuji editor…': 'Text inserted into the document. Reloading editor…',
+  'Pro tento typ souboru zkopíruj text a vlož ho na požadované místo (Ctrl+V / ⌘V).': 'For this file type, copy the text and paste it where needed (Ctrl+V / ⌘V).',
 };
 
 const originalTextMap = new WeakMap<Text, string>();

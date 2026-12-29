@@ -354,6 +354,174 @@ export async function settingsRoutes(app: FastifyInstance): Promise<void> {
     return reply.send({ plan });
   });
 
+  app.post('/ai/generate-document', async (req, reply) => {
+    const user = await requireAuth(req, reply);
+    if (!user) return;
+
+    const schema = z.object({
+      prompt: z.string().min(3).max(4000),
+      documentTitle: z.string().max(200).optional(),
+      documentType: z.enum(['word', 'cell', 'slide', 'pdf']).optional().default('word'),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      return reply.code(400).send({ error: 'Zadej popis dokumentu (alespoň 3 znaky).' });
+    }
+
+    const cfg = await getAiConfig();
+    if (!cfg.enabled || !cfg.baseUrl) {
+      return reply.code(400).send({ error: 'AI není zapnuto. Nastav ho v Nastavení → AI.' });
+    }
+
+    const rawKey = cfg.apiKeyEnc ? decryptSecret(cfg.apiKeyEnc) : '';
+    const baseUrl = cfg.baseUrl.replace(/\/$/, '');
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (rawKey) headers.Authorization = `Bearer ${rawKey}`;
+
+    const sysPrompt =
+      'Jsi zkušený firemní asistent v aplikaci SuperOffice. Piš čistý, profesionální, dobře strukturovaný text v jazyce požadavku uživatele (výchozí čeština). ' +
+      'Nepoužívej markdown tabulky ani zbytečné úvodní komentáře typu "Zde je návrh:". ' +
+      'Pro nadpisy můžeš použít řádek začínající "# " nebo "## ", jinak piš přirozené odstavce a odrážky "- ".';
+
+    const userPrompt = parsed.data.documentTitle
+      ? `Dokument: ${parsed.data.documentTitle}\nTyp: ${parsed.data.documentType}\n\nPožadavek:\n${parsed.data.prompt}`
+      : parsed.data.prompt;
+
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 45_000);
+      try {
+        const res = await fetch(`${baseUrl}/chat/completions`, {
+          method: 'POST',
+          headers,
+          signal: controller.signal,
+          body: JSON.stringify({
+            model: cfg.model,
+            temperature: 0.5,
+            max_tokens: 2000,
+            messages: [
+              { role: 'system', content: sysPrompt },
+              { role: 'user', content: userPrompt },
+            ],
+          }),
+        });
+        if (!res.ok) {
+          const errBody = await res.text().catch(() => '');
+          return reply.code(502).send({
+            error: `AI API vrátilo chybu HTTP ${res.status}: ${errBody.slice(0, 200) || res.statusText}`,
+          });
+        }
+        const data = (await res.json()) as {
+          choices?: Array<{ message?: { content?: string } }>;
+        };
+        const text = data.choices?.[0]?.message?.content?.trim() ?? '';
+        if (!text) return reply.code(502).send({ error: 'AI vrátila prázdnou odpověď.' });
+        await logAudit(user.id, 'ai.generate_document', 'ai', null, {
+          promptLength: parsed.data.prompt.length,
+          outputLength: text.length,
+        });
+        return reply.send({ ok: true, text });
+      } finally {
+        clearTimeout(timeout);
+      }
+    } catch (err) {
+      return reply.code(502).send({
+        error: `Generování textu selhalo: ${err instanceof Error ? err.message : 'chyba'}`,
+      });
+    }
+  });
+
+  app.post('/files/:id/append-text', async (req, reply) => {
+    const user = await requireAuth(req, reply);
+    if (!user) return;
+
+    const { id } = req.params as { id: string };
+    const parsed = z.object({ text: z.string().min(1).max(50_000) }).safeParse(req.body);
+    if (!parsed.success) return reply.code(400).send({ error: 'Chybí text k vložení.' });
+
+    const fileRes = await pool.query(
+      `SELECT id, name, extension, storage_key, version, uploaded_by, nas_root FROM files WHERE id = $1 LIMIT 1`,
+      [id]
+    );
+    const file = fileRes.rows[0];
+    if (!file) return reply.code(404).send({ error: 'Soubor nenalezen.' });
+
+    const userNasRoot = (user.nasFolder ?? '').replace(/^\/+|\/+$/g, '');
+    let allowed = user.role === 'admin' || file.uploaded_by === user.id || (Boolean(userNasRoot) && file.nas_root === userNasRoot);
+    if (!allowed) {
+      const shareRes = await pool.query(
+        `SELECT permission FROM file_shares WHERE file_id = $1 AND shared_with_user_id = $2 LIMIT 1`,
+        [id, user.id]
+      );
+      allowed = shareRes.rows[0]?.permission === 'edit';
+    }
+    if (!allowed) return reply.code(403).send({ error: 'Nemáte oprávnění upravovat tento soubor.' });
+
+    const ext = String(file.extension || '').toLowerCase();
+    if (ext !== 'docx' && ext !== 'txt') {
+      return reply.code(400).send({ error: 'Přímé vložení textu je podporováno pro soubory .docx a .txt. Pro ostatní použij tlačítko Kopírovat.' });
+    }
+
+    const { readBuffer, saveBuffer } = await import('../lib/storage.js');
+    const currentBuf = await readBuffer(file.storage_key);
+    let nextBuf: Buffer;
+
+    if (ext === 'txt') {
+      const existing = currentBuf.toString('utf8');
+      const sep = existing.trim().length > 0 ? '\n\n' : '';
+      nextBuf = Buffer.from(`${existing}${sep}${parsed.data.text.trim()}\n`, 'utf8');
+    } else {
+      const JSZip = (await import('jszip')).default;
+      const zip = await JSZip.loadAsync(currentBuf);
+      const docXmlFile = zip.file('word/document.xml');
+      if (!docXmlFile) {
+        return reply.code(422).send({ error: 'Soubor .docx neobsahuje platný word/document.xml.' });
+      }
+      const existingXml = await docXmlFile.async('string');
+      const escXml = (s: string) =>
+        s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&apos;');
+      const newParas = parsed.data.text
+        .split(/\r?\n/)
+        .map((rawLine) => {
+          const line = rawLine.trim();
+          if (!line) return '<w:p><w:r><w:t></w:t></w:r></w:p>';
+          if (line.startsWith('# ')) {
+            return `<w:p><w:r><w:rPr><w:b/><w:sz w:val="32"/><w:szCs w:val="32"/></w:rPr><w:t xml:space="preserve">${escXml(line.slice(2))}</w:t></w:r></w:p>`;
+          }
+          if (line.startsWith('## ')) {
+            return `<w:p><w:r><w:rPr><w:b/><w:sz w:val="26"/><w:szCs w:val="26"/></w:rPr><w:t xml:space="preserve">${escXml(line.slice(3))}</w:t></w:r></w:p>`;
+          }
+          if (line.startsWith('- ') || line.startsWith('* ')) {
+            return `<w:p><w:r><w:t xml:space="preserve">• ${escXml(line.slice(2))}</w:t></w:r></w:p>`;
+          }
+          return `<w:p><w:r><w:t xml:space="preserve">${escXml(line)}</w:t></w:r></w:p>`;
+        })
+        .join('\n    ');
+
+      const updatedXml = existingXml.includes('<w:sectPr')
+        ? existingXml.replace('<w:sectPr', `${newParas}\n    <w:sectPr`)
+        : existingXml.replace('</w:body>', `${newParas}\n  </w:body>`);
+      zip.file('word/document.xml', updatedXml);
+      nextBuf = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
+    }
+
+    const crypto = await import('node:crypto');
+    const nextVersion = Number(file.version) + 1;
+    const newOnlyOfficeKey = crypto.randomUUID();
+    await saveBuffer(file.storage_key, nextBuf);
+    await pool.query(
+      `UPDATE files SET size_bytes = $1, version = $2, onlyoffice_key = $3, updated_at = NOW() WHERE id = $4`,
+      [nextBuf.length, nextVersion, newOnlyOfficeKey, id]
+    );
+    await pool.query(
+      `INSERT INTO file_versions (file_id, version, storage_key, size_bytes, created_by)
+       VALUES ($1, $2, $3, $4, $5)`,
+      [id, nextVersion, file.storage_key, nextBuf.length, user.id]
+    );
+    await logAudit(user.id, 'file.ai_append', 'file', id, { version: nextVersion });
+    return reply.send({ ok: true, version: nextVersion });
+  });
+
   app.get('/settings/ai', async (req, reply) => {
     const user = await requireAuth(req, reply);
     if (!user) return;

@@ -14,6 +14,10 @@ All notable changes to **SuperOffice** are documented in this file.
 - **Security Headers & Secret Check:** added `X-Content-Type-Options`, `X-Frame-Options: SAMEORIGIN`, and `Referrer-Policy` headers on API responses, plus production warnings (and optional `STRICT_SECRETS=true` fail-fast) for weak default secrets.
 
 ### Added
+- **AI Document Assistant in ONLYOFFICE Editor**
+  - Added an **AI Assistant** button and slide-over panel directly inside `/editor/[fileId]` with quick templates (**Business proposal**, **Contract**, **Meeting minutes**, **Official letter**), editable generated preview, **Copy**, and direct **Insert into document** (for `.docx` and `.txt`).
+  - Added `POST /ai/generate-document` (using configured OpenAI-compatible AI API) and permission-checked `POST /files/:id/append-text` (appends headings, bullets, and paragraphs into `word/document.xml` or `.txt`, bumps version, regenerates `onlyoffice_key`, and reloads the editor).
+  - Added English translations in `autoTranslate.ts`.
 - **Mobile Navigation & App Shell**
   - Added a sticky mobile top header with hamburger menu, logo, quick search, and notifications bell with unread badge.
   - Added a slide-over mobile navigation drawer containing all permitted modules, user profile card, language switcher, theme controls, biometric login, and sign-out.
