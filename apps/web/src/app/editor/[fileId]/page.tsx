@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import type { OnlyOfficeEditorConfig } from '@superoffice/shared';
@@ -40,6 +40,7 @@ export default function OnlyOfficeEditorPage() {
   const [title, setTitle] = useState('Dokument');
   const [docType, setDocType] = useState<'word' | 'cell' | 'slide' | 'pdf'>('word');
   const [reloadNonce, setReloadNonce] = useState(0);
+  const editorHostRef = useRef<HTMLDivElement>(null);
 
   // AI Assistant state
   const [aiOpen, setAiOpen] = useState(false);
@@ -81,8 +82,16 @@ export default function OnlyOfficeEditorPage() {
           document.body.appendChild(script);
         });
 
-        if (!mounted || !window.DocsAPI) return;
-        editorInstance = new window.DocsAPI.DocEditor('onlyoffice-editor-root', {
+        if (!mounted || !window.DocsAPI || !editorHostRef.current) return;
+        const mountEl = document.createElement('div');
+        const mountId = `onlyoffice-editor-mount-${reloadNonce}`;
+        mountEl.id = mountId;
+        mountEl.style.width = '100%';
+        mountEl.style.height = '100%';
+        editorHostRef.current.innerHTML = '';
+        editorHostRef.current.appendChild(mountEl);
+
+        editorInstance = new window.DocsAPI.DocEditor(mountId, {
           ...data.config,
           width: '100%',
           height: '100%',
@@ -95,7 +104,14 @@ export default function OnlyOfficeEditorPage() {
     init();
     return () => {
       mounted = false;
-      editorInstance?.destroyEditor?.();
+      try {
+        editorInstance?.destroyEditor?.();
+      } catch {
+        // ONLYOFFICE may already have detached its iframe
+      }
+      if (editorHostRef.current) {
+        editorHostRef.current.innerHTML = '';
+      }
     };
   }, [fileId, reloadNonce]);
 
@@ -188,7 +204,7 @@ export default function OnlyOfficeEditorPage() {
               <p>{error}</p>
             </div>
           ) : (
-            <div key={reloadNonce} id="onlyoffice-editor-root" className="w-full h-full" />
+            <div ref={editorHostRef} className="w-full h-full" />
           )}
         </div>
 
